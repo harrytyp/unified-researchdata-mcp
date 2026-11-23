@@ -19,3 +19,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Third-party components keep their own licenses and are not covered by the MIT
+license above. They are vendored or referenced as submodules:
+  - nomad/ (NOMAD Oasis plugins and distribution): Apache License 2.0, see nomad/LICENSE
+  - datatagger-mcp (submodule): MIT, tum-research-data-hub/datatagger-mcp
+  - elabmcp (submodule): MIT, tum-research-data-hub/elabmcp
+  - nomad-mcp (submodule): MIT, e-conversion/nomad-oasis-mcp
+  - elabR (submodule): MIT, MarvinLuepke/elabR
+See README.md for details.
