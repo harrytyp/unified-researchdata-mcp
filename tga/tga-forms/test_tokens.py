@@ -139,9 +139,13 @@ check('scopes are visible', any(i['scopes'] == ['entries:read'] for i in items))
 check('filter by user works', len(tokens.list_tokens('u2')) == 1)
 
 print('== revoking ==')
-tid = items[0]['id']
+# Nach Name suchen, nicht nach Position: beide Tokens koennen in derselben
+# Sekunde entstehen, dann ist die Sortierung nach created_at nicht eindeutig
+# und der Test widerrief mal das eine, mal das andere (Flake).
+tid = next(i['id'] for i in items if i['name'] == 'operator-lab-pc')
 check('revoke reports ok', tokens.revoke_token(tid).get('ok') is True)
-check('the token is marked revoked', tokens.list_tokens()[0]['revoked'] is True)
+check('the token is marked revoked',
+      next(i for i in tokens.list_tokens() if i['id'] == tid)['revoked'] is True)
 check('revoking an unknown id fails', tokens.revoke_token('nonexistent').get('ok') is False)
 check('a revoked name can be reused',
       tokens.create_token('41875c3d-785d-4c2f-a7f5-1c81e6290276', 'operator-lab-pc').get('ok') is True)
