@@ -17,10 +17,25 @@ import sys
 from pathlib import Path
 from typing import Dict, List
 
-_BUILDER_DIR = Path('/app/plugins')
-if not _BUILDER_DIR.is_dir():
-    # local checkouts: <repo>/nomad/plugins next to tga/
-    _BUILDER_DIR = Path(__file__).resolve().parents[2] / 'nomad' / 'plugins'
+def _candidate_dirs() -> List[Path]:
+    """Where the builder could live, most specific first.
+
+    In the form image the file sits at /app/segments_check.py, so walking up
+    three levels raises IndexError - hence the guarded lookup. A local checkout
+    has it at <repo>/tga/tga-forms/segments_check.py with the builder next door
+    in <repo>/nomad/plugins.
+    """
+    here = Path(__file__).resolve().parent
+    dirs = [Path('/app/plugins')]
+    for up in (2, 1, 3):
+        try:
+            dirs.append(here.parents[up - 1] / 'nomad' / 'plugins')
+        except IndexError:
+            continue
+    return dirs
+
+
+_BUILDER_DIR = next((d for d in _candidate_dirs() if d.is_dir()), Path('/app/plugins'))
 
 
 def _load_builder_validator():
