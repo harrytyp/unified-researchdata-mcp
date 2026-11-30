@@ -308,5 +308,62 @@ assert [r['upload_id'] for r in rows_sorted] == ['A', 'B', 'C'], rows_sorted
 assert EXTERNAL_SLOTS == 5, f'fuenf Slots fuer externe Analysen, nicht {EXTERNAL_SLOTS}'
 print('Slots: Reihenfolge nach Eingangsdatum ok, externe Slots =', EXTERNAL_SLOTS)
 
+# ── 8. Bediener-Identitaet (DIT-209) ──
+# Der Messplatz laeuft unter einem geteilten TUM-Konto; NOMAD kann hier keinen
+# Namen aufloesen (Keycloak zeigt auf eine fremde Realm, siehe DIT-208). Also
+# fuehrt die App den Nachweis selbst.
+import tempfile as _tf
+import backend as B
+_tmpop = Path(_tf.mkdtemp(prefix='tga_op_'))
+B.CONFIG_FILE = _tmpop / '.tga_nomad_config.json'
+bop = B.Backend(client=None)
+bop.config = {'trios_export_dir': str(_tmpop / 'Data')}
+
+assert bop.current_operator() is None, 'ohne Anmeldung kein Operator'
+assert bop.operator_roster() == [], 'Roster startet leer'
+
+assert bop.add_operator('Martin Schramm', '4711') is True
+assert bop.add_operator('Zahra', '1234') is True
+assert [o['name'] for o in bop.operator_roster()] == ['Martin Schramm', 'Zahra']
+assert '4711' not in Path(B.CONFIG_FILE).read_text(encoding='utf-8'), \
+    'PIN steht im Klartext in der Konfiguration'
+
+assert bop.check_pin('Martin Schramm', '4711') is True
+assert bop.check_pin('Martin Schramm', '9999') is False
+assert bop.check_pin('Unbekannt', '4711') is False
+
+bop.set_operator('Martin Schramm')
+assert bop.current_operator() == 'Martin Schramm'
+bop.save_operator_comment('UID1', 'Tiegel war noch warm')
+stored = bop.config['operator_comments']['UID1'][0]
+assert stored['by'] == 'Martin Schramm', stored
+assert stored['text'] == 'Tiegel war noch warm'
+
+bop.sign_out_operator()
+assert bop.current_operator() is None, 'nach Abmelden kein Operator'
+
+# Wer aus dem Roster geloescht wird, gilt auch fuer die Sitzung.
+bop.add_operator('Zahra', '1234')
+bop.set_operator('Zahra')
+bop.remove_operator('Zahra')
+assert bop.current_operator() is None, 'geloeschter Operator bleibt nicht angemeldet'
+print('DIT-209: Roster, PIN-Pruefung, Kommentar-Urheber, Abmelden ok')
+
+# ── 9. Neue Auftraege erscheinen zuerst, Slot vorne, Auto-Status ──
+assert slot_filename('Probe A', '03', 'AAA') == '03_Probe A.tprc'
+assert slot_filename('Probe A', 7, 'AAA') == '07_Probe A.tprc', 'einstellig wird auf 2 Stellen'
+assert slot_filename('Probe A', 'extern', 'AAA') == 'extern_Probe A.tprc'
+
+bnew = B.Backend(client=None)
+bnew.config = {'slot_assignments': {'U1': {'slot': '01'}},
+               'sample_status': {}, 'auto_mark_measured': True}
+assert bnew.display_status('U1', has_result=False) == 'assigned'
+assert bnew.display_status('U1', has_result=True) == 'measured', \
+    'ein Ergebnis schiebt die Karte nach measured, ohne dass jemand klickt'
+bnew.config['sample_status']['U1'] = {'status': 'pending'}
+assert bnew.display_status('U1', has_result=True) == 'pending', \
+    'eine bewusste Entscheidung des Bedieners bleibt stehen'
+print('Status/Auto-measured, Dateiname mit Slot vorne ok')
+
 
 print('\nALLE ISSUE-FIX-TESTS BESTANDEN')

@@ -145,6 +145,17 @@ def author_name(md, upload, cache):
 
 # ─── Slot helpers ──────────────────────────────────────────────
 
+def _hash_pin(pin) -> str:
+    """PIN as a sha256 hex digest.
+
+    A local PIN on a shared lab PC is an audit convenience, not a secret worth a
+    slow KDF: four digits have no entropy to protect. Hashing keeps the plain
+    value out of the config file that the operator can read anyway.
+    """
+    import hashlib
+    return hashlib.sha256(str(pin or '').encode('utf-8')).hexdigest()
+
+
 def slot_guid_for(label):
     """Stable GUID from a slot label — documented placeholder convention."""
     import uuid
@@ -364,6 +375,86 @@ class Backend:
         entries = (self.config.get('operator_comments') or {}).get(uid) or []
         return [e for e in entries if isinstance(e, dict) and e.get('text')]
 
+    # ── Operator identity ─────────────────────────────────────
+    #
+    # The measurement PC runs under one shared TUM account, so every upload,
+    # status change and comment belongs to that account. NOMAD cannot resolve a
+    # name here (its Keycloak points at a foreign realm - see DIT-208), so the
+    # acting person is recorded by the app itself: a local roster, a PIN, and
+    # the name in every artefact that leaves the app. It is an audit trail, not
+    # an authentication of the TUM identity - say so in the UI.
+
+    def operator_roster(self):
+        """Known operators: [{'name', 'pin', 'active'}] (PIN stored as sha256)."""
+        roster = self.config.get('operators') or []
+        return [o for o in roster if isinstance(o, dict) and o.get('name')]
+
+    def add_operator(self, name, pin):
+        """Add or re-key one operator. Returns True when something changed."""
+        name = (name or '').strip()
+        if not name or len(str(pin or '')) < 4:
+            return False
+        roster = self.operator_roster()
+        entry = {'name': name, 'pin': _hash_pin(pin), 'active': True,
+                 'created': datetime.now().isoformat(timespec='seconds')}
+        for i, o in enumerate(roster):
+            if o.get('name', '').lower() == name.lower():
+                entry['created'] = o.get('created') or entry['created']
+                roster[i] = entry
+                break
+        else:
+            roster.append(entry)
+        self.config['operators'] = roster
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save operators: {e}', 'err')
+        return True
+
+    def remove_operator(self, name):
+        roster = [o for o in self.operator_roster()
+                  if o.get('name', '').lower() != str(name or '').lower()]
+        self.config['operators'] = roster
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save operators: {e}', 'err')
+
+    def check_pin(self, name, pin):
+        """True when name exists and the PIN matches."""
+        for o in self.operator_roster():
+            if o.get('name', '').lower() == str(name or '').lower():
+                return bool(o.get('active', True)) and o.get('pin') == _hash_pin(pin)
+        return False
+
+    def current_operator(self):
+        """The signed-in operator of this app instance, or None."""
+        session = self.config.get('operator_session') or {}
+        name = str(session.get('name') or '').strip()
+        if not name:
+            return None
+        if not any(o.get('name', '').lower() == name.lower()
+                   for o in self.operator_roster()):
+            return None
+        return name
+
+    def set_operator(self, name):
+        self.config['operator_session'] = {
+            'name': str(name or '').strip(),
+            'since': datetime.now().isoformat(timespec='seconds')}
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save operator session: {e}', 'err')
+        self.log(f'Operator: {self.current_operator()}', 'ok')
+
+    def sign_out_operator(self):
+        self.config.pop('operator_session', None)
+        try:
+            save_config(self.config)
+        except Exception:
+            pass
+
     def save_operator_comment(self, uid, text):
         """Operator-Kommentar speichern: lokal, Datei im Results-Ordner, dann NOMAD.
 
@@ -383,7 +474,7 @@ class Backend:
         entries = store.get(uid)
         if not isinstance(entries, list):
             entries = store[uid] = []
-        entries.append({'ts': ts, 'text': text})
+        entries.append({'ts': ts, 'text': text, 'by': self.current_operator()})
         try:
             save_config(self.config)
         except Exception as e:
@@ -401,7 +492,10 @@ class Backend:
             base.mkdir(parents=True, exist_ok=True)
             cfile = base / f'{self.slot_for(uid) or "00"}_{sample}_comments.txt'
             with open(cfile, 'a', encoding='utf-8') as f:
-                f.write(f'[{ts}] {text}\n')
+                # The name goes into the file too: this copy is what sits next
+                # to the measurement and what someone reads months later.
+                who = self.current_operator()
+                f.write(f'[{ts}]' + (f' {who}:' if who else '') + f' {text}\n')
             self.log(f'Comment file {cfile.name}', 'ok')
         except Exception as e:
             self.log(f'Could not write comment file: {e}', 'err')
@@ -428,7 +522,7 @@ class Backend:
         if not entry_id or not mainfile:
             self.log(f'Comment {uid[:8]}: no entry/mainfile - NOMAD not updated', 'warn')
             return False
-        stamp = f'[{ts}] {text}'
+        stamp = f'[{ts}]' + (f' {self.current_operator()}:' if self.current_operator() else '') + f' {text}'
         client = self.client
         for attr in ('append_operator_comment', 'edit_archive_json'):
             if hasattr(client, attr):

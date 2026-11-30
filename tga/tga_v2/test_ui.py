@@ -20,6 +20,19 @@ async def test_full_app_flow(user: User):
     await user.open('/')
     await asyncio.sleep(1.5)
 
+    # 0. Operator gate (DIT-209): the app asks who is at the instrument before
+    #    anything can be worked on. First start sets the roster up.
+    await user.should_see('Who is at the instrument?')
+    # by accessible label, not by the word in the card ("Operator" also appears
+    # as the field's label text)
+    from nicegui import ui as _ui
+    user.find(_ui.input, content='Operator').type('Test Operator')
+    user.find(_ui.input, content='PIN').type('1234')
+    user.find(_ui.input, content='PIN again').type('1234')
+    user.find('Start').click()
+    await asyncio.sleep(2.0)
+    print('0. OPERATOR GATE OK')
+
     # 1. Header + tabs render
     await user.should_see('TGA Operator')
     await user.should_see('Board')

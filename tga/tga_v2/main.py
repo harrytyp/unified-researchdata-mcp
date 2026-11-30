@@ -171,6 +171,42 @@ STRINGS = {
                  'de': 'Der Standard kommt aus den Einstellungen. Ein Gaswechsel laedt '
                        'dessen Flussprofil; ein hier geaenderter Fluss gilt nur fuer '
                        'diese Probe.'},
+    # ── Operator identity (DIT-209) ──
+    'op_who': {'en': 'Who is at the instrument?', 'de': 'Wer steht am Geraet?'},
+    'op_explain': {'en': 'Every request, comment and result is recorded under this '
+                         'name, so a measurement can be traced back to the person '
+                         'who ran it.',
+                   'de': 'Jeder Auftrag, Kommentar und jedes Ergebnis wird unter '
+                         'diesem Namen erfasst, damit eine Messung einer Person '
+                         'zugeordnet werden kann.'},
+    'op_first': {'en': 'First start: set yourself up with a name and a PIN (at least '
+                       '4 digits). Further operators can be added in Settings.',
+                 'de': 'Erster Start: Name und PIN (mindestens 4 Ziffern) anlegen. '
+                       'Weitere Operatoren lassen sich in den Einstellungen ergaenzen.'},
+    'op_name': {'en': 'Operator', 'de': 'Operator'},
+    'op_pin': {'en': 'PIN', 'de': 'PIN'},
+    'op_pin_repeat': {'en': 'PIN again', 'de': 'PIN wiederholen'},
+    'op_start': {'en': 'Start', 'de': 'Starten'},
+    'op_signin': {'en': 'Sign in', 'de': 'Anmelden'},
+    'op_welcome': {'en': 'Signed in as {name}', 'de': 'Angemeldet als {name}'},
+    'op_need_name': {'en': 'Please enter your name.', 'de': 'Bitte Namen eingeben.'},
+    'op_pin_mismatch': {'en': 'The two PINs are not the same.',
+                        'de': 'Die beiden PINs stimmen nicht ueberein.'},
+    'op_pin_short': {'en': 'The PIN needs at least 4 digits.',
+                     'de': 'Die PIN braucht mindestens 4 Ziffern.'},
+    'op_pin_wrong': {'en': 'Wrong PIN.', 'de': 'Falsche PIN.'},
+    'op_audit_note': {'en': 'Audit trail, not a TUM login: the PC stays signed in with '
+                            'the shared account.',
+                      'de': 'Nachweis, kein TUM-Login: der PC bleibt mit dem geteilten '
+                            'Konto angemeldet.'},
+    'op_signout': {'en': 'Sign out', 'de': 'Abmelden'},
+    'op_current': {'en': 'Operator', 'de': 'Operator'},
+    'op_manage': {'en': 'Operators', 'de': 'Operatoren'},
+    'op_add_hint': {'en': 'Name plus a PIN of at least 4 digits. Adding a known name '
+                          'again resets its PIN.',
+                    'de': 'Name plus PIN mit mindestens 4 Ziffern. Ein bekannter Name '
+                          'setzt die PIN neu.'},
+    'op_add': {'en': 'Add operator', 'de': 'Operator anlegen'},
     'cancel': {'en': 'Cancel', 'de': 'Abbrechen'},
     # ── Comments (operator writes here, requester note is read-only) ──
     'comments_title': {'en': 'Comments', 'de': 'Kommentare'},
@@ -510,6 +546,64 @@ def build_log_body():
 
 # ── Settings tab ───────────────────────────────────────────────
 
+def operator_sign_out():
+    backend.sign_out_operator()
+    ui.navigate.reload()
+
+
+def build_operator_gate():
+    """Sign-in card: pick your name, enter your PIN (first run: set it up)."""
+    roster = backend.operator_roster()
+    with ui.column().classes('w-full items-center justify-center p-8 gap-4') \
+            .style('min-height: 70vh'):
+        with ui.card().classes('w-[30rem] gap-3 p-6 items-stretch'):
+            with ui.row().classes('items-center gap-2'):
+                ui.icon('badge', color='primary').classes('text-2xl')
+                ui.label(_('op_who')).classes('text-lg font-bold tga-title')
+            ui.label(_('op_explain')).classes('text-sm text-grey-7 tga-sub')
+
+            if not roster:
+                ui.label(_('op_first')).classes('text-xs text-grey-6 tga-sub')
+                name_in = ui.input(_('op_name')).props('outlined dense').classes('w-full')
+                pin_in = ui.input(_('op_pin')) \
+                    .props('outlined dense type=password').classes('w-full')
+                pin2_in = ui.input(_('op_pin_repeat')) \
+                    .props('outlined dense type=password').classes('w-full')
+
+                def create_first():
+                    if not (name_in.value or '').strip():
+                        ui.notify(_('op_need_name'), type='warning'); return
+                    if (pin_in.value or '') != (pin2_in.value or ''):
+                        ui.notify(_('op_pin_mismatch'), type='warning'); return
+                    if not backend.add_operator(name_in.value, pin_in.value):
+                        ui.notify(_('op_pin_short'), type='warning'); return
+                    backend.set_operator(name_in.value)
+                    ui.notify(_('op_welcome').format(name=(name_in.value or '').strip()),
+                              type='positive')
+                    ui.navigate.reload()
+
+                ui.button(_('op_start'), icon='login', on_click=create_first) \
+                    .props('unelevated').classes('w-full')
+            else:
+                names = [o.get('name') for o in roster]
+                who = ui.select(names, label=_('op_name'), value=names[0]) \
+                    .props('outlined dense').classes('w-full')
+                pin_in = ui.input(_('op_pin')) \
+                    .props('outlined dense type=password').classes('w-full') \
+                    .on('keydown.enter', lambda: sign_in())
+                ui.label(_('op_audit_note')).classes('text-xs text-grey-6 tga-sub')
+
+                def sign_in():
+                    if not backend.check_pin(who.value, pin_in.value):
+                        ui.notify(_('op_pin_wrong'), type='negative'); return
+                    backend.set_operator(who.value)
+                    ui.notify(_('op_welcome').format(name=who.value), type='positive')
+                    ui.navigate.reload()
+
+                ui.button(_('op_signin'), icon='login', on_click=sign_in) \
+                    .props('unelevated').classes('w-full')
+
+
 def build_settings():
     cfg = backend.config
     # Same scroll pattern as the board columns: the page itself is
@@ -610,6 +704,36 @@ def build_settings():
                 ui.input(_('poll_interval'), value=str(cfg.get('poll_interval', 15))) \
                     .classes('w-40').on_value_change(
                         lambda e: save_setting('poll_interval', int(e.value or 15)))
+            with ui.card().classes('w-full gap-3 p-4'):
+                ui.label(_('op_manage')).classes('font-bold tga-title')
+                ui.label(_('op_add_hint')).classes('text-xs text-grey-6 tga-sub')
+                op_name = ui.input(_('op_name')).props('outlined dense').classes('w-64')
+                op_pin = ui.input(_('op_pin')).props('outlined dense type=password') \
+                    .classes('w-40')
+                for entry in backend.operator_roster():
+                    with ui.row().classes('items-center gap-2 w-full'):
+                        ui.icon('person').classes('text-grey-6 text-base')
+                        cur = str(entry.get('name') == backend.current_operator())
+                        ui.label(str(entry.get('name'))).classes(
+                            'text-sm flex-1 tga-title' + (' font-bold' if cur == 'True' else ''))
+                        if cur == 'True':
+                            ui.badge(_('op_current')).props('color=primary outline') \
+                                .classes('text-xs')
+                        ui.button('', icon='person_remove',
+                                  on_click=lambda n=entry.get('name'): (
+                                      backend.remove_operator(n), redraw_all())) \
+                            .props('flat round dense size=sm color=grey-6') \
+                            .tooltip('Remove')
+
+                def add_op():
+                    if backend.add_operator(op_name.value, op_pin.value):
+                        ui.notify(f'{op_name.value.strip()}', type='positive')
+                        redraw_all()
+                    else:
+                        ui.notify(_('op_pin_short'), type='warning')
+
+                ui.button(_('op_add'), icon='person_add', on_click=add_op) \
+                    .props('outline dense').classes('self-start')
             with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('updates')).classes('font-bold tga-title')
                 with ui.row().classes('items-center gap-3'):
@@ -851,6 +975,15 @@ def index():
         with ui.row().classes('items-center gap-3'):
             refs['update_box'] = ui.row().classes('items-center gap-2')
             refs['sync_box'] = ui.row().classes('items-center gap-2')
+            # Who is working: the audit trail starts here, so it is always visible.
+            with ui.row().classes('items-center gap-1 px-2 py-1 rounded '
+                                  'bg-white/10 tga-operator-chip'):
+                ui.icon('badge').classes('text-white text-base')
+                ui.label(str(backend.current_operator() or '')).classes(
+                    'text-sm text-white font-bold tga-operator-name')
+                ui.button('', icon='logout', on_click=operator_sign_out) \
+                    .props('flat round dense size=sm color=white') \
+                    .tooltip(_('op_signout'))
             ui.button('', on_click=do_refresh).props('icon=refresh flat round dense text-white')
             refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
                 .props('icon=chevron_right flat round dense text-white') \
@@ -858,6 +991,15 @@ def index():
             # One global dark-mode element; the SETTINGS switch writes to the
             # config (persisted) and this element applies it. (Header toggle
             # removed per user request — settings is the single place.)
+
+    # ── Operator sign-in gate (DIT-209) ──
+    # The PC runs under one shared TUM account, so the app has to ask who is
+    # actually standing at the instrument. Not a security boundary - an audit
+    # trail. It sits before the board so nothing is assigned or uploaded
+    # anonymously.
+    if not backend.current_operator():
+        build_operator_gate()
+        return
 
     # Tabs (main area left, detail panel right) — h-screen, no page scroll
     with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
