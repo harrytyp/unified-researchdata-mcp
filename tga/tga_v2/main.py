@@ -399,10 +399,12 @@ def update_action_bar():
     refs['btn_slots'].set_enabled(bool(statuses & {'pending', 'received', 'assigned'}))
     # Upload .tri: only when tprc present and not yet measured
     refs['btn_tri'].set_enabled(all_tprc and bool(statuses - {'measured'}))
-    # Batch needs at least two samples: one sample is the normal single export
+    # Batch needs at least two samples: one sample is the normal single export.
+    # Deliberately NOT disabled when a pan number is missing - the backend then
+    # answers with the exact sample names, which tells the operator what to do.
+    # A silently greyed-out button just looks broken.
     if 'btn_batch' in refs:
-        refs['btn_batch'].set_enabled(len(rows) > 1 and not any(
-            not backend.slot_for(r['upload_id']) for r in rows))
+        refs['btn_batch'].set_enabled(len(rows) > 1)
     # Clear slot: only when something in the selection actually holds one
     if 'btn_clear_slot' in refs:
         refs['btn_clear_slot'].set_enabled(
