@@ -151,11 +151,30 @@ What a PAT is: `nomad_pat_` + `secrets.token_urlsafe(32)` (53 chars), stored
 exactly once, in the return value of the creating call, so it has to be captured
 then - it can never be read back out of the database.
 
-### Recipe (run inside the app container)
+### Preferred today: the admin page
 
-**Preferred: the CLI in this repo.** `nomad/plugins/pat_cli.py` is mounted at
-`/app/plugins`, so it is already in the running container after a deploy - no
-rebuild, no heredoc, no token on disk:
+The `/admin` page of the TGA form (`tga/tga-forms`) has a panel
+**Operator access tokens**: enter the NOMAD user id, a name, the lifetime, press
+Create. The value appears once, immediately, and nowhere else. The same page
+lists the user's tokens (never the values) and revokes them.
+
+It works because a PAT is a plain document in
+`nomad_oasis_v1.personal_access_tokens` and that database is reachable from the
+form container. NOMAD's own route cannot do it: `POST /auth/pats` mints only for
+the caller and requires `tokens:create` from a real Keycloak session.
+
+Verified 2026-11-30 in the running container: a token created this way was
+accepted by NOMAD (`GET /uploads` 200, 10 uploads, entries readable) and, after
+revoking it on the same page, rejected with 401.
+
+Limits the page enforces itself, because they are the ones that bite: lifetime
+1..3650 days, scopes from a whitelist (a typo must fail in the browser, not in
+the lab), no duplicate active name per user, `user_id` must be given.
+
+### Fallback: the CLI, for when the panel says "database not reachable"
+
+`nomad/plugins/pat_cli.py` is mounted at `/app/plugins`, so it is already in the
+NOMAD container after a deploy - no rebuild, no heredoc, no token on disk:
 
 ```bash
 # mint (prints the value once, writes it nowhere)
@@ -174,7 +193,7 @@ a `user_id` that does not exist on this oasis, and passes NOMAD's own errors
 (the lifetime cap, `pat_max_active_per_user`) through as a message instead of a
 traceback. `--scopes` overrides the set from a whitelist.
 
-**Fallback: the bare call**, if the plugin folder is not mounted:
+### Last resort: the bare call
 
 ```python
 # /tmp/mint_pat.py, executed with /opt/venv/bin/python inside nomad_oasis_app
