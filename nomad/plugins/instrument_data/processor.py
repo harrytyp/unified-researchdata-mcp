@@ -1219,11 +1219,22 @@ def _generate_tprc_from_entry(entry: Any, archive: Any, logger: Any) -> None:
         entry.procedure_status = "Missing: no temperature segments entered"
         return
 
+    # The pan (slot) number the operators assigned. It goes in front of the
+    # procedure title and of the .tprc file name, because the operator works on
+    # a numbered pan and both are how the sample is found again in TRIOS.
+    pan_number = getattr(entry, "pan_number", None)
+    if pan_number in ("", None):
+        pan_number = None
+
     params = {
         "sample_name": _tprc_sample_name(upload_id, sample_name),
         "procedure_name": procedure_name or "TGA procedure",
         "gas_atmosphere": gas_map.get(gas, gas) if gas else "Nitrogen",
     }
+    if pan_number is not None:
+        # tprc_builder prefixes the title itself (with_slot); the processor only
+        # passes the number so the same rule lives in one place.
+        params["slot"] = pan_number
     logger.info(
         "Generating .tprc from ELN parameters: %s, %d segment(s)"
         % (params, len(segment_dicts))
@@ -1268,7 +1279,17 @@ def _generate_tprc_from_entry(entry: Any, archive: Any, logger: Any) -> None:
         return
 
     safe_sample = "".join(c for c in (sample_name or "Sample") if c.isalnum() or c in "-_ ").strip() or "Sample"
-    entry.tprc_filename = "%s.tprc" % safe_sample
+    # Pan number FIRST in the file name: the operator sorts the .tprc files in
+    # the TRIOS method folder by pan, so "03_Sample.tprc" is found by number.
+    # Without a pan number the name stays as before (no leading underscore).
+    if pan_number is not None:
+        try:
+            pan_label = "%02d" % int(str(pan_number).strip())
+        except (TypeError, ValueError):
+            pan_label = str(pan_number).strip()   # non-numeric pan label ('A1')
+        entry.tprc_filename = "%s_%s.tprc" % (pan_label, safe_sample)
+    else:
+        entry.tprc_filename = "%s.tprc" % safe_sample
 
     # Store base64 copy on the entry (visible in the ELN form)
     entry.generated_tprc = base64.b64encode(tprc_bytes).decode("ascii")

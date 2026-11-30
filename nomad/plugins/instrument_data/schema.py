@@ -300,6 +300,19 @@ class TgaMeasurement(PlotSection, EntryData):
         type=str,
         description="Free-text comments / notes (not rendered into the .tprc)",
         a_eln=ELNAnnotation(component="RichTextEditQuantity"))
+    operator_comments = Quantity(
+        # Written by the TGA operator app, never by the requester. The app
+        # appends one block per comment (timestamp + text) and also mirrors the
+        # text into the results folder, so the note survives next to the data.
+        # The processor only ever reads this field back, it never rewrites it.
+        type=str,
+        description="Comments the TGA operator wrote in the operator app "
+                    "(append-only; timestamped blocks)",
+        a_eln=ELNAnnotation(component="RichTextEditQuantity"))
+    operator_comments_updated = Quantity(
+        type=str,
+        description="Timestamp of the last operator comment (ISO 8601)",
+        a_eln=ELNAnnotation(component="StringEditQuantity"))
     gas_atmosphere = Quantity(
         type=MEnum(["N2", "Air", "Ar", "Synthetic Air", "O2"]),
         description="Purge gas atmosphere",

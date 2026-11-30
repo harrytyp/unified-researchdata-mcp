@@ -177,6 +177,85 @@ def _make_sgmt_block(seg_type: int, block_id: int, value1: float,
     return bytes(blk)
 
 
+def with_slot(procedure_name: str, slot) -> str:
+    """Prepend the pan (slot) number to the procedure title.
+
+    The operator works on a pan with a number written on it; the title is what
+    TRIOS shows in its procedure list, so the number has to be in front of it:
+    slot 3 + "Ramp 600" -> "03 - Ramp 600". Idempotent: a title that already
+    carries the "NN - " prefix is returned unchanged, so a re-processed entry
+    cannot stack prefixes.
+    """
+    name = (procedure_name or '').strip()
+    if slot in (None, ''):
+        return name
+    label = str(slot).strip()
+    if not label:
+        return name
+    try:
+        label = f'{int(label):02d}'
+    except (TypeError, ValueError):
+        pass                      # non-numeric pan label (e.g. 'A1') - keep as is
+    prefix = f'{label} - '
+    if name.startswith(prefix):
+        return name
+    return prefix + name if name else prefix.rstrip(' -')
+
+
+def _payload_start(data: bytearray) -> int:
+    """Offset of the LengthTagged payload header (size, version, 13, pad)."""
+    lt = data.find(b'\x0cLengthTagged')
+    return lt + 13 if lt >= 0 else -1
+
+
+def _patch_procedure_name(data: bytearray, name: str) -> bool:
+    """Write the procedure (method) title into the LengthTagged payload.
+
+    Layout, measured on real files (payload starts right after
+    ``LengthTagged`` + its length byte):
+
+      +0  u32  payload size (counts to EOF)
+      +4  u32  0
+      +8  u32  13
+      +16 TLV  procedure title        <- what TRIOS shows in its method list
+      then     operator ('PB'), pan type ('PT30'), '<SAMPLENAME>', ...
+
+    A real export (legacy/tprc-testoutputs/exp4955.tprc) carries the title as a
+    one-byte-length + ASCII TLV at +16. The empty base template has exactly
+    four zero bytes at that position instead, i.e. an empty title field. That
+    placeholder is what gets the new title: it is replaced (not shifted), so
+    the result has the same shape as a genuine export and the payload size grows
+    by the difference. Nothing behind it moves, so the container length at
+    offset 36 (which ends at LengthTagged) stays correct.
+
+    Returns True when a title was written.
+    """
+    if not name:
+        return False
+    ps = _payload_start(data)
+    if ps < 0 or ps + 20 > len(data):
+        return False
+    encoded = name.encode('ascii', errors='replace')[:120]
+    tlv = bytes([len(encoded)]) + encoded
+    size_pos = ps
+    payload_size = struct.unpack_from('<I', data, size_pos)[0]
+    title_pos = ps + 16
+    old = bytes(data[title_pos:title_pos + 4])
+    if old == b'\x00\x00\x00\x00':
+        # Empty base template: the four placeholder bytes become the title.
+        data[title_pos:title_pos + 4] = tlv
+        struct.pack_into('<I', data, size_pos, payload_size + len(tlv) - 4)
+        return True
+    # A real export already carries a title. Keep the field length (in-place,
+    # space padded) so nothing behind it shifts - the same rule the historic
+    # marker patch used. A title that does not fit is truncated, never split.
+    old_len = data[title_pos]
+    if not (1 <= old_len <= 120):
+        return False
+    data[title_pos + 1:title_pos + 1 + old_len] = encoded.ljust(old_len, b' ')[:old_len]
+    return True
+
+
 def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path] = None,
                logger: Optional[logging.Logger] = None) -> bytes:
     """
@@ -234,12 +313,17 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     data = bytearray(tmpl.read_bytes())
 
     # ── 1. Patch procedure name ──
+    # The title TRIOS shows in its method list, with the pan (slot) number in
+    # front when the entry carries one (with_slot). Older bases without the
+    # title field keep the historic marker search so nothing regresses.
     proc_name = params.get('procedure_name', '')
-    if proc_name:
-        # Try common markers in order
-        for marker in [b'LBAM', b'Ramp', b'Char', b'Mass', b'Isothermal']:
-            if _patch_tlv_string(data, marker, proc_name):
-                break
+    slot = params.get('slot') or params.get('pan_number')
+    if proc_name or slot:
+        title = with_slot(proc_name or '', slot) if slot else proc_name
+        if not _patch_procedure_name(data, title):
+            for marker in [b'LBAM', b'Ramp', b'Char', b'Mass', b'Isothermal']:
+                if _patch_tlv_string(data, marker, title):
+                    break
 
     # ── 2. Patch sample name (after <SAMPLENAME>) ──
     sample_name = params.get('sample_name', 'Sample')
@@ -307,14 +391,26 @@ def parse_tprc(path: str) -> Dict:
                 result['sample_name'] = data[ns+1:ns+1+data[ns]].decode('ascii', errors='replace').strip()
                 break
 
-    # Extract procedure name
-    for marker in [b'LBAM', b'Procedure']:
-        pos = data.find(marker)
-        if pos >= 0:
-            lp = pos - 1
-            if lp > 0 and 1 <= data[lp] <= 100:
-                result['procedure_name'] = data[pos:pos+data[lp]].decode('ascii', errors='replace').strip()
-                break
+    # Extract procedure name. The title is the TLV at payload+16 (see
+    # _patch_procedure_name); the marker search is the historic fallback for
+    # bases that carry no title field.
+    result['procedure_name'] = ''
+    ps = _payload_start(data)
+    if ps >= 0 and ps + 18 <= len(data):
+        title_pos = ps + 16
+        ln = data[title_pos]
+        if 1 <= ln <= 120 and title_pos + 1 + ln <= len(data):
+            candidate = data[title_pos + 1:title_pos + 1 + ln].decode('ascii', errors='replace').strip()
+            if candidate and all(32 <= c < 127 for c in candidate.encode('ascii', errors='replace')):
+                result['procedure_name'] = candidate
+    if not result['procedure_name']:
+        for marker in [b'LBAM', b'Procedure']:
+            pos = data.find(marker)
+            if pos >= 0:
+                lp = pos - 1
+                if lp > 0 and 1 <= data[lp] <= 100:
+                    result['procedure_name'] = data[pos:pos+data[lp]].decode('ascii', errors='replace').strip()
+                    break
 
     # SGMT blocks: the SGMT region begins right after a 4-byte length field
     # (which holds the region's total byte size) and ends at the

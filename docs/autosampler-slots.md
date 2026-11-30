@@ -27,7 +27,23 @@ is intentionally left untouched. This is a safe intermediate stage:
 - `.tri` results keep unique names (they are named after the sample name),
   which is required for the watcher's stem-based upload mapping.
 
-## Next stage (documented, NOT implemented): in-file slot GUID
+## Next stage (partly implemented): pan number in the file name and the title
+
+Implemented:
+
+- The generated `.tprc` is named `<NN>_<sample>.tprc` (pan number first), see
+  `processor.py` (`entry.tprc_filename`). Without a pan number the name stays
+  `<sample>.tprc`.
+- The pan number also goes into the procedure title inside the file, which is
+  what TRIOS shows in its method list: `03 - Ramp 600`. The rule lives in
+  `tprc_builder.with_slot()`; `build_tprc(params['slot'])` applies it.
+- The title is the TLV at payload offset +16 (right after `LengthTagged` and
+  its three header words). A real export carries it there, the empty base
+  template has four zero bytes as an empty placeholder, so a new title is a
+  replacement, not an insert. With a title that already exists the overwrite
+  is in place (space padded, same length), so nothing behind it shifts.
+
+## Later stage (documented, NOT implemented): in-file slot GUID
 
 Analysis of a TRIOS-exported `.tprc` (`10K_min (2).tprc`, 2511 bytes):
 
