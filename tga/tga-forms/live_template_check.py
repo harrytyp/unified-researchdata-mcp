@@ -52,6 +52,10 @@ def templates_of_user():
 
 
 def cleanup():
+    return _cleanup_impl()
+
+
+def _cleanup_impl():
     """Remove the templates this run created, leave everything else alone."""
     script = (
         'import json,os;p="/data/templates.json";'
@@ -122,9 +126,16 @@ def main():
         t_in.fill('100')
         t_in.press('Tab')
         page.wait_for_timeout(600)
-        page.locator(f'button:has-text("{NAME}")').first.click()
-        page.wait_for_timeout(2500)
+        page.locator('.tga-tpl-apply').first.click()
+        page.wait_for_timeout(3500)
         restored = page.locator('input[aria-label="Target temperature [°C]"]').input_value()
+        toasts = page.locator('.q-notification').all_inner_texts()
+        print('    toast:', [x.replace(chr(10), ' ') for x in toasts][-2:])
+        print('    temp fields:', page.locator('input[aria-label="Target temperature [°C]"]').count(),
+              '| rate fields:', page.locator('input[aria-label^="Rate [" i]').count())
+        print('    value:', page.locator('input[aria-label="Target temperature [°C]"]').first.input_value())
+        print('    ack state:', page.locator('.q-checkbox').first.get_attribute('aria-checked'))
+        print('    chips:', [x.strip() for x in page.locator('.tga-tpl-apply').all_inner_texts()])
         check('target temperature came back', str(restored).startswith('750'), restored)
         ack = page.locator('.q-checkbox').first
         check('the required confirmation is NOT ticked by the template',

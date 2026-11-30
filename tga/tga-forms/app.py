@@ -923,9 +923,13 @@ def template_apply(tpl: dict, refresh_ui=None):
     update_consult_box()
     update_metal_warning()
     update_ms_warning()
+    # Notify BEFORE the gallery redraws: redraw() deletes the chip whose click
+    # handler is running, and every UI call after that raises "The parent
+    # element this slot belongs to has been deleted" - the template then applies
+    # silently and the requester never sees why the form changed.
+    ui.notify(f'Template "{tpl.get("name", "")}" applied', type='positive')
     if refresh_ui:
         refresh_ui()
-    ui.notify(f'Template "{tpl.get("name", "")}" applied', type='positive')
 
 
 def template_save_dialog(segments_now, default_name='', refresh_ui=None):
