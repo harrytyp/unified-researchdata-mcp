@@ -18,6 +18,7 @@ from starlette.requests import Request
 from session_email import email_from_token
 
 import nomad_api
+from segments_check import preflight_segments
 import templates as templates_mod
 import ui_notify
 from notify import settings as settings_mod
@@ -678,14 +679,12 @@ def validate() -> list:
     segs = get_segments()
     if not segs:
         errs.append('At least one temperature segment is required.')
-    for i, seg in enumerate(segs):
-        t = seg['type']
-        if t == 'ramp' and (seg.get('end_temp') is None or seg.get('rate') is None):
-            errs.append(f'Segment {i + 1}: enter target temperature and rate.')
-        elif t == 'isothermal' and seg.get('duration_min') is None:
-            errs.append(f'Segment {i + 1}: enter the hold time.')
-        elif t in ('mass_flow', 'balance_flow') and seg.get('flow_rate') is None:
-            errs.append(f'Segment {i + 1}: enter the gas flow rate.')
+    # Same validator the .tprc builder uses. The form used to carry its own copy
+    # of these rules, so a request could pass here and be rejected on the server
+    # (or the other way round). One source of truth: if it would not build, the
+    # request must not be submitted.
+    for problem in preflight_segments(segs):
+        errs.append(problem)
     return errs
 
 

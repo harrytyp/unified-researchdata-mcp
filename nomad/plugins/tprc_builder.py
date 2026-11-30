@@ -158,6 +158,13 @@ def _validate_segments(segments: List[Dict]) -> List[str]:
                 problems.append(f"{label} has a negative flow_rate ({seg['flow_rate']})")
         else:
             problems.append(f"{label} has unknown type {seg.get('type')!r}")
+        # A target below absolute zero is not a measurement anyone can run, and
+        # TRIOS cannot represent it. The form checks the same thing, so a request
+        # never reaches the builder with it.
+        if seg_type == 'ramp':
+            end = seg.get('end_temp')
+            if end is not None and end < -273.15:
+                problems.append(f"{label} has an end_temp below absolute zero ({end})")
     return problems
 
 
