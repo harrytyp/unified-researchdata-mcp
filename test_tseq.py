@@ -64,6 +64,34 @@ for i, doc in enumerate(split_to_tprc(data)):
     checks.append((f'record {i} first segment value',
                    parsed['segments'][0]['value1'] == want))
 
+print('\n== the whole file, rebuilt from the same procedures ==')
+# This is the check that was missing: the earlier version rebuilt a record and
+# then compared loosely, so a wrong length offset slipped through and TRIOS
+# refused the generated batch. Now the ENTIRE file is compared, and any
+# difference outside the identity fields (uuid + sequence) is a failure.
+ref_procs = [
+    {'sample_name': '1NYRx tga test on site', 'segments': [
+        {'type': 'ramp', 'end_temp': 40.0, 'rate': 10.0},
+        {'type': 'isothermal', 'end_temp': 40.0, 'duration_min': 1.0}]},
+    {'sample_name': 'Sample', 'segments': [
+        {'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}]},
+]
+rebuilt = build_tseq(ref_procs)
+checks.append(('same file size as the instrument file', len(rebuilt) == len(d),
+               f'{len(rebuilt)} vs {len(d)}'))
+IDENTITY = set(range(22, 39))          # 22..37 uuid, 38 sequence number
+outside_all = []
+for i, (a, b) in enumerate(zip(ref, parse_tseq(rebuilt))):
+    ta, tb = a['raw'], b['raw']
+    if len(ta) != len(tb):
+        outside_all.append(f'record {i} length {len(tb)} != {len(ta)}')
+        continue
+    outside = [j for j in range(len(ta)) if ta[j] != tb[j] and j not in IDENTITY]
+    if outside:
+        outside_all.append(f'record {i}: {[hex(j) for j in outside[:6]]}')
+checks.append(('every byte outside the identity fields matches the instrument',
+               not outside_all, '; '.join(outside_all)))
+
 print('\n== reference record 1 rebuilt from build_tprc ==')
 body = build_tprc({'sample_name': 'Sample', 'procedure_name': '', 'gas_atmosphere': 'Nitrogen'},
                   [{'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}])[22:]
@@ -87,9 +115,11 @@ try:
 except ValueError:
     checks.append(('empty batch is rejected', True))
 
-fails = [n for n, ok in checks if not ok]
-for name, ok in checks:
-    print(f'  [{"OK  " if ok else "FAIL"}] {name}')
+fails = [c[0] for c in checks if not c[1]]
+for c in checks:
+    name, ok = c[0], c[1]
+    extra = f' - {c[2]}' if len(c) > 2 and not ok and c[2] else ''
+    print(f'  [{"OK  " if ok else "FAIL"}] {name}{extra}')
 print(f'\n{len(checks) - len(fails)}/{len(checks)} checks passed')
 if fails:
     print('FAILED:', '; '.join(fails))

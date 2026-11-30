@@ -63,18 +63,73 @@ def record_length(data: bytes, start: int = 0) -> int:
 
 
 def _write_lengths(rec: bytearray) -> None:
-    """Recompute the container length and the payload size of one record."""
+    """Recompute the container length and the payload size of one record.
+
+    Layout of the first 22 bytes, measured on both records of sample.tseq AND on
+    the standalone tprc files:
+
+        +0   09 " VERSIONED"   length-prefixed section tag
+        +10  u32 02            constant, NOT a length
+        +14  u32 container_len lt - 18: 110 -> 92 and 94 -> 76, measured on both
+                              records of sample.tseq
+        +18  u32 44            SGMT section length, constant
+        +22  uuid, then the 1-based sequence
+
+    Writing a length at +10 (as this function did) overwrote the constant 02 with
+    a container length and shifted everything the reader expects. TRIOS then
+    refuses the file - measured: the generated batch did not load at all.
+    """
     lt = rec.find(LENGTH_TAGGED)
     if lt < 0:
         raise ValueError('record has no LengthTagged section')
-    # Container length at +10 counts the bytes from there to LengthTagged.
-    struct.pack_into('<I', rec, 10, lt - 18)
+    # Container length at +14 counts from the VERSIONED block start: lt - 14
+    # minus the 4 length bytes already at +14. Measured: lt 110 -> 92, lt 94 -> 76.
+    struct.pack_into('<I', rec, 14, lt - 18)
     ps = lt + len(LENGTH_TAGGED)
     struct.pack_into('<I', rec, ps, len(rec) - ps - TRAILER_LEN)
 
 
+# The template carries the paths of the machine that produced it. TRIOS reads
+# them back as "where the data goes", so a batch for the instrument must name the
+# instrument's folders - otherwise the import is refused or the run writes into
+# a directory that does not exist there.
+# Measured on the real instrument record: H:\16_TRIOS\Data\Data + Default.tri.
+OUR_DATA_DIR = b'C:\\ProgramData\\TA Instruments\\TRIOS\\Data'
+OUR_TRI_PATH = b'C:\\ProgramData\\TA Instruments\\TRIOS\\Data\\Standard.tri'
+DEFAULT_DATA_DIR = b'H:\\16_TRIOS\\Data\\Data'
+DEFAULT_TRI_PATH = b'H:\\16_TRIOS\\Data\\Data\\Default.tri'
+
+
+def _replace_tlv(rec: bytearray, old: bytes, new: bytes) -> bool:
+    """Replace one length-prefixed string (its own length byte included)."""
+    marker = bytes([len(old)]) + old
+    i = rec.find(marker)
+    if i < 0:
+        return False
+    rec[i:i + 1 + len(old)] = bytes([len(new)]) + new
+    return True
+
+
+def _set_paths(rec: bytearray, data_dir: bytes, tri_path: bytes) -> None:
+    """Point the record at the instrument's TRIOS folders.
+
+    Order matters: the .tri path contains the data directory as a prefix, so it
+    has to be replaced first. Replacing the short one first would break the long
+    one and leave a half-rewritten path in the file.
+    """
+    for value in (data_dir, tri_path):
+        if len(value) > 255:
+            raise ValueError('instrument path longer than 255 bytes')
+    if not _replace_tlv(rec, OUR_TRI_PATH, tri_path):
+        raise ValueError('template does not contain the expected .tri path')
+    if not _replace_tlv(rec, OUR_DATA_DIR, data_dir):
+        raise ValueError('template does not contain the expected data directory')
+
+
 def build_record(procedure: Dict, sequence: int = 1,
-                 template_path: Optional[Path] = None) -> bytes:
+                 template_path: Optional[Path] = None,
+                 data_dir: Optional[bytes] = None,
+                 tri_path: Optional[bytes] = None) -> bytes:
     """One batch record from a procedure dict (same shape as ``build_tprc``)."""
     from tprc_builder import build_tprc
 
@@ -93,6 +148,11 @@ def build_record(procedure: Dict, sequence: int = 1,
     rec = bytearray(tprc[TPRC_PREAMBLE_LEN:])
     if len(rec) < OFF_SEQ + 1:
         raise ValueError('record too short to carry its identity')
+
+    _set_paths(rec,
+               procedure.get('data_dir') or data_dir or DEFAULT_DATA_DIR,
+               procedure.get('tri_path') or tri_path or DEFAULT_TRI_PATH)
+
     rec[OFF_UUID:OFF_UUID + 16] = uuid.uuid4().bytes_le
     rec[OFF_SEQ] = sequence & 0xFF
     _write_lengths(rec)
