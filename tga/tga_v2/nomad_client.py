@@ -185,6 +185,51 @@ class NomadClient:
         data = resp.json()
         return data.get('data', data) if isinstance(data, dict) else data
 
+    def edit_archive_json(self, upload_id, mainfile, fields: dict):
+        """Write schema fields into an entry by re-uploading its archive JSON.
+
+        Why not POST /entries/{id}/edit: that endpoint validates every change
+        path against EntryArchive and rejects our own quantities
+        ("Property data.operator_comments is not defined in
+        nomad.datamodel.datamodel.EntryArchive", measured on 1.4.2). The
+        archive JSON of the mainfile is the document the entry was built from,
+        so setting the field there and uploading the file again (the same call
+        a user makes when editing in the GUI) is the path that works.
+
+        Returns True when the upload of the changed archive succeeded.
+        """
+        import json as _json
+        import tempfile, os
+        try:
+            raw = self.download_raw_bytes(upload_id, mainfile)
+            doc = _json.loads(raw.decode('utf-8'))
+        except Exception:
+            return False
+        data = doc.get('data')
+        if not isinstance(data, dict):
+            return False
+        for key, value in fields.items():
+            # operator_comments is append-only: the operator adds a line, the
+            # previous lines stay. Everything else is a plain overwrite.
+            if key == 'operator_comments' and data.get(key):
+                if str(value) not in str(data[key]):
+                    data[key] = f'{data[key]}\n{value}'
+            else:
+                data[key] = value
+        tmp_dir = tempfile.mkdtemp(prefix='tga_comment_')
+        tmp_path = os.path.join(tmp_dir, os.path.basename(mainfile))
+        try:
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                _json.dump(doc, f)
+            ok = self.upload_raw(upload_id, mainfile, tmp_path)
+        finally:
+            try:
+                os.remove(tmp_path)
+                os.rmdir(tmp_dir)
+            except OSError:
+                pass
+        return bool(ok)
+
     def check_health(self):
         """Verify PAT + connectivity; returns (ok, message)."""
         try:
