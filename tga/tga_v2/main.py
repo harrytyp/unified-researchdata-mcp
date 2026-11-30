@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from nicegui import ui, run
 
-from backend import Backend, by_registration, STATUS_LABELS, save_config
+from backend import Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS, save_config
 from nomad_client import NomadClient, NomadApiError
 import ui_board
 import ui_list
@@ -32,15 +32,46 @@ STRINGS = {
     'appearance_lang': {'en': 'Appearance & Language', 'de': 'Darstellung & Sprache'},
     'language': {'en': 'Language', 'de': 'Sprache'},
     'dark_mode': {'en': 'Dark mode', 'de': 'Dunkelmodus'},
+    'instrument': {'en': 'Instrument', 'de': 'Instrument'},
+    # Instrument setup used to be hard-coded in the board; it lives here now
+    # so the operator can change the pan size without a rebuild.
+    'pan_positions': {'en': 'Pan positions', 'de': 'Pan-Positionen'},
+    'pan_positions_hint': {'en': 'How many crucible positions the board has (1-100).',
+                           'de': 'Wie viele Tiegelplaetze das Board hat (1-100).'},
+    'default_gas': {'en': 'Default purge gas', 'de': 'Standard-Spuelgas'},
+    'default_gas_hint': {'en': 'Purge gas a new sample gets. Switching the gas loads its flow profile.',
+                         'de': 'Spuelgas fuer neue Proben. Ein Gaswechsel laedt dessen Flussprofil.'},
+    'sample_flow': {'en': 'Sample flow (mL/min)', 'de': 'Proben-Fluss (mL/min)'},
+    'balance_flow': {'en': 'Balance flow (mL/min)', 'de': 'Waagen-Fluss (mL/min)'},
+    'reserve_flow': {'en': 'Reserve flow (mL/min)', 'de': 'Reserve-Fluss (mL/min)'},
+    'flows_hint': {'en': 'Defaults for a new sample. A sample can carry its own gas and flows.',
+                   'de': 'Defaults fuer eine neue Probe. Eine Probe kann eigenes Gas und Fluesse tragen.'},
+    'measured_shown': {'en': 'Measured entries shown', 'de': 'Gemessene Eintraege anzeigen'},
+    'measured_shown_hint': {'en': 'How many measured entries the Measured column shows (5-200).',
+                            'de': 'Wie viele gemessene Eintraege die Spalte Gemessen zeigt (5-200).'},
     'nomad_conn': {'en': 'NOMAD Connection', 'de': 'NOMAD Verbindung'},
     'nomad_url': {'en': 'NOMAD URL', 'de': 'NOMAD URL'},
     'api_token': {'en': 'API Token (PAT)', 'de': 'API Token (PAT)'},
     'ssl_verify': {'en': 'SSL verify', 'de': 'SSL verify'},
+    'ssl_verify_hint': {'en': 'Check the server certificate. Turn off for a self-signed lab server.',
+                        'de': 'Server-Zertifikat pruefen. Aus fuer selbstsignierten Lab-Server.'},
     'auto_dl': {'en': 'Auto-download .tprc', 'de': 'Auto-Download .tprc'},
-    'auto_up': {'en': 'Auto-upload .tri', 'de': 'Auto-Upload .tri'},
+    'auto_dl_hint': {'en': 'Load the .tprc of a new sample into the TPRC folder by itself.',
+                      'de': 'Laedt die .tprc neuer Proben selbst in den TPRC-Ordner.'},
+    'auto_up': {'en': 'Auto-upload results', 'de': 'Ergebnisse automatisch hochladen'},
+    'auto_up_hint': {'en': 'Upload result files from the results folder and trigger processing.',
+                      'de': 'Ergebnis-Dateien aus dem Ergebnis-Ordner hochladen und Processing starten.'},
+    'auto_measured': {'en': 'Auto-mark measured', 'de': 'Automatisch als gemessen markieren'},
+    'auto_measured_hint': {'en': 'A sample with a result file counts as measured, no click needed.',
+                            'de': 'Probe mit Ergebnis-Datei gilt als gemessen, ohne Klick.'},
+    'debug_hint': {'en': 'Demo data instead of the real server. No PAT needed.',
+                   'de': 'Demo-Daten statt echtem Server. Kein PAT noetig.'},
+    'update_check_hint': {'en': 'Look at the release feed once per start.',
+                           'de': 'Beim Start einmal im Release-Feed nachsehen.'},
+    'advanced': {'en': 'Advanced', 'de': 'Erweitert'},
     'trios_dirs': {'en': 'TRIOS folders', 'de': 'TRIOS Ordner'},
-    'import_dir': {'en': 'Import folder (Methods)', 'de': 'Import-Ordner (Methoden)'},
-    'export_dir': {'en': 'Export folder (Data)', 'de': 'Export-Ordner (Daten)'},
+    'import_dir': {'en': 'TPRC folder', 'de': 'TPRC-Ordner'},
+    'export_dir': {'en': 'Results folder', 'de': 'Ergebnis-Ordner'},
     'poll_interval': {'en': 'Poll interval (s)', 'de': 'Poll-Intervall (s)'},
     'save': {'en': 'Save', 'de': 'Speichern'},
     'connect_load': {'en': 'Connect + Load', 'de': 'Verbinden + Laden'},
@@ -93,7 +124,7 @@ STRINGS = {
     'uploads': {'en': 'uploads', 'de': 'Uploads'},
     'no_upload_id': {'en': 'No upload dragged', 'de': 'Kein Upload mitgezogen'},
     'stays_slot': {'en': 'stays in slot', 'de': 'bleibt in Slot'},
-    'pan_full': {'en': 'Pan is full (30/30)', 'de': 'Pan ist voll (30/30)'},
+    'pan_full': {'en': 'Pan is full', 'de': 'Pan ist voll'},
     'to_slot_auto': {'en': '(auto)', 'de': '(auto)'},
     'status_to': {'en': 'Status → ', 'de': 'Status → '},
     'downloads_done': {'en': 'Downloads done', 'de': 'Downloads fertig'},
@@ -102,6 +133,7 @@ STRINGS = {
     'result_uploaded': {'en': 'Result uploaded + processing triggered',
                         'de': 'Ergebnis hochgeladen + Processing getriggert'},
     'up_failed': {'en': 'upload failed:', 'de': 'Upload fehlgeschlagen:'},
+    'updates': {'en': 'Updates', 'de': 'Updates'},
     'update_avail': {'en': 'Update available', 'de': 'Update verfuegbar'},
     'update_none': {'en': 'No update - this is the newest version',
                     'de': 'Kein Update - das ist die neueste Version'},
@@ -384,23 +416,66 @@ def build_settings():
                         .props('color=primary') \
                         .on_value_change(lambda e: set_dark_mode(bool(e.value)))
             with ui.card().classes('w-full gap-3 p-4'):
+                ui.label(_('instrument')).classes('font-bold tga-title')
+                # Pan-Groesse: Board und save_slot_files lesen num_pans aus der
+                # Config; nach der Aenderung neu zeichnen (x/NUM_SLOTS).
+                with ui.row().classes('items-center gap-3 w-full'):
+                    pan_in = ui.number(_('pan_positions'), value=pan_positions(),
+                                       min=1, max=100, precision=0, step=1) \
+                        .classes('w-40')
+                    ui.label(_('pan_positions_hint')).classes('text-xs text-grey-6 tga-sub')
+                pan_in.on_value_change(lambda e: set_num_pans(e.value))
+                gas_in = ui.select(['N2', 'Air'], value=cfg.get('gas_default', 'N2'),
+                                   label=_('default_gas')).classes('w-40')
+                ui.label(_('default_gas_hint')).classes('text-xs text-grey-6 tga-sub')
+                with ui.row().classes('items-center gap-3'):
+                    flow_in = ui.number(_('sample_flow'), value=float(cfg.get('sample_flow', 200.0)),
+                                        min=0, max=1000, precision=1, step=10).classes('w-40')
+                    bal_in = ui.number(_('balance_flow'), value=float(cfg.get('balance_flow', 80.0)),
+                                       min=0, max=1000, precision=1, step=10).classes('w-40')
+                    res_in = ui.number(_('reserve_flow'), value=float(cfg.get('reserve_flow', 40.0)),
+                                       min=0, max=1000, precision=1, step=10).classes('w-40')
+                flow_in.on_value_change(lambda e: save_flows(sample=e.value))
+                bal_in.on_value_change(lambda e: save_flows(balance=e.value))
+                res_in.on_value_change(lambda e: save_flows(reserve=e.value))
+                ui.label(_('flows_hint')).classes('text-xs text-grey-6 tga-sub')
+                # Measured-Spalte: nur der Config-Key, die Liste filtert weiter
+                # der Board-Aufbau (measured_last_n).
+                meas_in = ui.number(_('measured_shown'), value=int(measured_last_n()),
+                                    min=5, max=200, precision=0, step=5).classes('w-40')
+                meas_in.on_value_change(lambda e: save_setting(
+                    'measured_last_n', int(e.value or 25)))
+                ui.label(_('measured_shown_hint')).classes('text-xs text-grey-6 tga-sub')
+
+                def _gas_changed(e, _flow=flow_in, _bal=bal_in):
+                    # Gaswechsel laedt das Profil des neuen Gases in die Felder
+                    # und speichert es. Ein manuell geaenderter Fluss wird
+                    # gespeichert und beim naechsten Start wieder geladen.
+                    gas = str(e.value or 'N2')
+                    cfg['gas_default'] = gas
+                    f = backend.default_flows(gas)
+                    cfg['sample_flow'], cfg['balance_flow'] = f['sample'], f['balance']
+                    _flow.value = f['sample']
+                    _bal.value = f['balance']
+                    save_setting('gas_default', gas)
+
+                gas_in.on_value_change(_gas_changed)
+            with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('nomad_conn')).classes('font-bold tga-title')
                 url_in = ui.input(_('nomad_url'), value=cfg.get('nomad_url', '')).classes('w-full')
                 pat_in = ui.input(_('api_token'), value=cfg.get('nomad_pat', '')) \
                     .props('type=password').classes('w-full') \
                     .tooltip('NOMAD PAT mit uploads:read/write, entries:read + uploads:process')
-                with ui.row().classes('items-center gap-2'):
-                    ui.switch(_('debug_mode'), value=cfg.get('debug_mode', False)) \
-                        .props('color=amber') \
-                        .on_value_change(lambda e: cfg.update(debug_mode=bool(e.value))) \
-                        .tooltip('Demo-Daten statt echtem Server — kein PAT nötig')
-                with ui.row().classes('items-center gap-4'):
-                    ui.switch(_('ssl_verify'), value=cfg.get('verify_ssl', False)).bind_value_to(
-                        cfg, 'verify_ssl')
-                    ui.switch(_('auto_dl'), value=cfg.get('auto_download', True)).bind_value_to(
-                        cfg, 'auto_download')
-                    ui.switch(_('auto_up'), value=cfg.get('auto_upload', True)).bind_value_to(
-                        cfg, 'auto_upload')
+            with ui.card().classes('w-full gap-3 p-4'):
+                # ALLE frueheren versteckten Schalter in einer Card "Advanced",
+                # je Schalter eine Zeile Klartext (der Operator liest die Zeile).
+                # Genau die Keys aus DEFAULT_CONFIG - nichts doppelt.
+                ui.label(_('advanced')).classes('font-bold tga-title')
+                for key, label_key, hint_key, color in ADVANCED_SWITCHES:
+                    ui.switch(_(label_key), value=bool(cfg.get(key, DEFAULT_CONFIG[key]))) \
+                        .props(f'color={color}') \
+                        .on_value_change(lambda e, k=key: save_setting(k, bool(e.value)))
+                    ui.label(_(hint_key)).classes('text-xs text-grey-6 tga-sub')
             with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('trios_dirs')).classes('font-bold tga-title')
                 imp_in = ui.input(_('import_dir'),
@@ -409,11 +484,9 @@ def build_settings():
                                   value=cfg.get('trios_export_dir', '')).classes('w-full')
                 ui.input(_('poll_interval'), value=str(cfg.get('poll_interval', 15))) \
                     .classes('w-40').on_value_change(
-                        lambda e: cfg.update(poll_interval=int(e.value or 15)))
+                        lambda e: save_setting('poll_interval', int(e.value or 15)))
             with ui.card().classes('w-full gap-3 p-4'):
-                ui.label(_('update_avail')).classes('font-bold tga-title')
-                ui.switch(_('update_check'), value=cfg.get('update_on_start', True)) \
-                    .props('color=primary').bind_value_to(cfg, 'update_on_start')
+                ui.label(_('updates')).classes('font-bold tga-title')
                 with ui.row().classes('items-center gap-3'):
                     ui.button(_('update_now'), on_click=lambda: check_updates(True)) \
                         .props('outline icon=system_update')
@@ -423,6 +496,73 @@ def build_settings():
                     url_in, pat_in, imp_in, exp_in)).props('color=primary')
                 ui.button(_('connect_load'),
                           on_click=do_refresh).props('icon=cloud_done outline')
+
+
+# Alle Advanced-Schalter: (Config-Key, Label-Key, Klartext-Key, Farbe).
+# Genau die Keys aus DEFAULT_CONFIG, die frueher versteckt/verstreut waren -
+# keine Doppelungen, nichts vergessen.
+ADVANCED_SWITCHES = (
+    ('verify_ssl', 'ssl_verify', 'ssl_verify_hint', 'primary'),
+    ('auto_download', 'auto_dl', 'auto_dl_hint', 'primary'),
+    ('auto_upload', 'auto_up', 'auto_up_hint', 'primary'),
+    ('auto_mark_measured', 'auto_measured', 'auto_measured_hint', 'primary'),
+    ('debug_mode', 'debug_mode', 'debug_hint', 'amber'),
+    ('update_on_start', 'update_check', 'update_check_hint', 'primary'),
+)
+
+
+def pan_positions() -> int:
+    """Anzahl der Pan-Positionen (Settings, Fallback ui_common.NUM_SLOTS)."""
+    from ui_common import NUM_SLOTS
+    try:
+        return int(backend.config.get('num_pans', NUM_SLOTS))
+    except (TypeError, ValueError):
+        return NUM_SLOTS
+
+
+def measured_last_n() -> int:
+    """Wie viele gemessene Einträge die Measured-Spalte zeigt."""
+    try:
+        n = int(backend.config.get('measured_last_n', 25))
+    except (TypeError, ValueError):
+        n = 25
+    return max(5, min(200, n))
+
+
+def save_setting(key, value):
+    """Einen einzelnen Settings-Wert setzen und sofort persistieren."""
+    backend.config[key] = value
+    try:
+        save_config(backend.config)
+    except Exception as e:
+        ui.notify(f"{_('save_failed')}{e}", type='negative')
+        return
+    ui.notify(_('saved'), type='positive')
+
+
+def set_num_pans(value):
+    """Pan-Groesse speichern + Board/Liste neu zeichnen (x/NUM_SLOTS)."""
+    try:
+        n = int(value or 30)
+    except (TypeError, ValueError):
+        n = 30
+    n = max(1, min(100, n))
+    save_setting('num_pans', n)
+    redraw_all()
+
+
+def save_flows(sample=None, balance=None, reserve=None):
+    """Sample-/Balance-/Reserve-Fluss aus den Settings speichern (mL/min).
+
+    Der Wert landet im Profil des Default-Gases (die eine Quelle) und im
+    Settings-Feld; ein neuer Sample-Auftrag bekommt ihn als Default.
+    """
+    try:
+        backend.set_default_flows(sample=sample, balance=balance, reserve=reserve)
+    except Exception as e:
+        ui.notify(f"{_('save_failed')}{e}", type='negative')
+        return
+    ui.notify(_('saved'), type='positive')
 
 
 def change_language(e):
@@ -456,10 +596,10 @@ def save_settings(url_in, pat_in, imp_in, exp_in):
     cfg['trios_export_dir'] = exp_in.value.strip()
     try:
         save_config(cfg)
-        ui.notify('Einstellungen gespeichert', type='positive')
+        ui.notify(_('saved'), type='positive')
         connect()
     except Exception as e:
-        ui.notify(f'Speichern fehlgeschlagen: {e}', type='negative')
+        ui.notify(f"{_('save_failed')}{e}", type='negative')
 
 
 # ── Main page ──────────────────────────────────────────────────

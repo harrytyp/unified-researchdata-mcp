@@ -29,6 +29,9 @@ drag_source: str | None = None  # upload_id of the card being dragged
 # Selection shared across board + list + action bar
 selected: set[str] = set()
 
+# Fallback für die Anzahl der Pan-Positionen. Der echte Wert kommt aus der
+# Config (`backend.config.get('num_pans', 30)`, Settings -> Instrument); diese
+# Konstante gilt nur, wenn das Backend sie nicht liefert.
 NUM_SLOTS = 30
 
 # Length of the short sample id shown to humans (the first characters of the
