@@ -659,9 +659,21 @@ class Backend:
             })
 
         import sys as _sys
-        plugin_dir = Path(__file__).resolve().parents[2] / 'nomad' / 'plugins'
-        if not plugin_dir.is_dir():
-            return {'ok': False, 'reason': f'plugin folder not found: {plugin_dir}'}
+        # The builder lives next to this file in a checkout, in the plugin folder
+        # on the server, and flat beside the EXE (PyInstaller unpacks there). Look
+        # in all three - the old single path made the batch export silently
+        # unavailable in the packaged app.
+        candidates = [Path(__file__).resolve().parent]
+        try:
+            candidates.append(Path(__file__).resolve().parents[2] / 'nomad' / 'plugins')
+        except IndexError:
+            pass
+        candidates.append(Path('/app/plugins'))
+        plugin_dir = next((d for d in candidates if (d / 'tseq_builder.py').is_file()), None)
+        if plugin_dir is None:
+            return {'ok': False,
+                    'reason': 'tseq_builder.py not found next to the app - '
+                              'this build is missing the batch module'}
         # Keep the folder on sys.path: tseq_builder imports tprc_builder lazily,
         # so removing it right after the import breaks the second import.
         added = str(plugin_dir) not in _sys.path
