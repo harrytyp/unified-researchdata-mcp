@@ -295,6 +295,74 @@ class Backend:
             except Exception as e:
                 self.log(f'Could not save status: {e}', 'err')
 
+    def export_batch_tseq(self, upload_ids):
+        """Write one .tseq for several samples - the TRIOS batch import (DIT-206).
+
+        A drop-off series (one material, several conditions) is several samples in
+        one run. TRIOS imports a .tseq as a list of procedures, so the operator
+        gets one file instead of adding method after method by hand.
+
+        The batch goes next to the single-sample methods in the .tprc folder,
+        named after the first and last pan so it sorts with them. Every sample
+        needs a slot: without a pan number the record would have no position and
+        TRIOS could not place it, so unassigned samples are reported, not guessed.
+        """
+        rows = [r for r in self.uploads if r['upload_id'] in set(upload_ids)]
+        if not rows:
+            return {'ok': False, 'reason': 'nothing selected'}
+        missing = [r for r in rows if not self.slot_for(r['upload_id'])]
+        if missing:
+            names = ', '.join((r.get('sample') or r['upload_id'][:8]) for r in missing[:5])
+            return {'ok': False,
+                    'reason': f'no pan number for: {names}. Assign a slot first.'}
+
+        folder = Path(self.config.get('trios_import_dir', '') or '.')
+        if not folder.is_dir():
+            return {'ok': False, 'reason': f'.tprc folder not found: {folder}'}
+
+        procedures = []
+        for r in sorted(rows, key=lambda x: str(self.slot_for(x['upload_id']))):
+            uid = r['upload_id']
+            procedures.append({
+                'sample_name': r.get('sample') or f'exp{uid[:8]}',
+                'procedure_name': r.get('procedure') or '',
+                'gas_atmosphere': self.config.get('sample_gas', {}).get(uid)
+                                  or self.config.get('gas_atmosphere') or 'Nitrogen',
+                'slot': self.slot_for(uid),
+                'segments': r.get('segments') or [],
+            })
+
+        import sys as _sys
+        plugin_dir = Path(__file__).resolve().parents[2] / 'nomad' / 'plugins'
+        if not plugin_dir.is_dir():
+            return {'ok': False, 'reason': f'plugin folder not found: {plugin_dir}'}
+        # Keep the folder on sys.path: tseq_builder imports tprc_builder lazily,
+        # so removing it right after the import breaks the second import.
+        added = str(plugin_dir) not in _sys.path
+        if added:
+            _sys.path.insert(0, str(plugin_dir))
+        try:
+            from tseq_builder import build_tseq
+            data = build_tseq(procedures)
+        except ImportError as e:
+            return {'ok': False, 'reason': f'tseq_builder not available: {e}'}
+        except Exception as e:
+            self.log(f'Batch build failed: {e}', 'err')
+            return {'ok': False, 'reason': str(e)}
+
+        first = str(procedures[0]['slot']).zfill(2)
+        last = str(procedures[-1]['slot']).zfill(2)
+        target = folder / f'Batch_{first}-{last}_{len(procedures)}samples.tseq'
+        try:
+            tmp = target.with_suffix('.tseq.tmp')
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError as e:
+            return {'ok': False, 'reason': f'could not write {target.name}: {e}'}
+        self.log(f'Batch {target.name}: {len(procedures)} procedures, {len(data)} B', 'ok')
+        return {'ok': True, 'file': str(target), 'count': len(procedures),
+                'bytes': len(data)}
+
     def slot_for(self, uid):
         a = (self.config.get('slot_assignments') or {}).get(uid)
         return a.get('slot') if isinstance(a, dict) else None
