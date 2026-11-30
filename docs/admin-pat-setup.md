@@ -153,6 +153,29 @@ then - it can never be read back out of the database.
 
 ### Recipe (run inside the app container)
 
+**Preferred: the CLI in this repo.** `nomad/plugins/pat_cli.py` is mounted at
+`/app/plugins`, so it is already in the running container after a deploy - no
+rebuild, no heredoc, no token on disk:
+
+```bash
+# mint (prints the value once, writes it nowhere)
+docker exec -it nomad_oasis_app python3 /app/plugins/pat_cli.py \
+    --user <user_id> --name tga-operator-<lab> --expires-in-days 365
+
+# what exists for that user (no token value in the output)
+docker exec -it nomad_oasis_app python3 /app/plugins/pat_cli.py \
+    --user <user_id> --list
+```
+
+It defaults to the scope set the operator app needs
+(`uploads:read/write/process`, `entries:read/write`, `schemas:read`,
+`metainfo:read`, `info:read`), rejects an unknown scope before minting, refuses
+a `user_id` that does not exist on this oasis, and passes NOMAD's own errors
+(the lifetime cap, `pat_max_active_per_user`) through as a message instead of a
+traceback. `--scopes` overrides the set from a whitelist.
+
+**Fallback: the bare call**, if the plugin folder is not mounted:
+
 ```python
 # /tmp/mint_pat.py, executed with /opt/venv/bin/python inside nomad_oasis_app
 from nomad.infrastructure import setup_mongo   # required: a bare process has no mongo connection
@@ -165,14 +188,12 @@ res = create_pat(
         'uploads:read', 'uploads:write', 'uploads:process', 'entries:read']),
     expires_in_days=365,
 )
-open('/tmp/pat.txt', 'w').write(res.raw_token)   # to a file, never to stdout
+print(res.raw_token)   # capture it now: it is stored only as a sha256 digest
 ```
 
-```bash
-docker cp /tmp/mint_pat.py nomad_oasis_app:/tmp/mint_pat.py
-docker exec nomad_oasis_app /opt/venv/bin/python /tmp/mint_pat.py
-docker exec nomad_oasis_app cat /tmp/pat.txt      # only to move it into the app config
-```
+Prefer printing over writing a file: the old recipe wrote `/tmp/pat.txt` inside
+the container, which leaves the secret on a filesystem that outlives the command.
+If the terminal output is not being watched, mint the token again later.
 
 `create_pat` enforces `config.auth.pat_max_lifetime` and
 `pat_max_active_per_user` and rejects `tokens:*` scopes, so prefer it over
