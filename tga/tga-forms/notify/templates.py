@@ -60,10 +60,15 @@ def _esc(value: Any) -> str:
 
 def _html(subject: str, paragraphs: List[str], bullets: Optional[List[str]] = None,
           action: Optional[Dict[str, str]] = None,
-          action_label: str = "") -> str:
-    """Small HTML body: paragraphs, an optional list, one button-like link."""
+          action_label: str = "", raw: Optional[List[str]] = None) -> str:
+    """Small HTML body: paragraphs, an optional list, one button-like link.
+
+    ``raw`` lines are inserted unescaped - only for the warning block, whose
+    emphasis has to survive. Everything from the request goes through ``_esc``.
+    """
     parts = [f"<h2>{_esc(subject)}</h2>"]
     parts += [f"<p>{_esc(p)}</p>" for p in paragraphs if p]
+    parts += [line for line in (raw or []) if line]
     if bullets:
         parts.append("<ul>" + "".join(f"<li>{_esc(b)}</li>" for b in bullets) + "</ul>")
     if action:
@@ -88,13 +93,96 @@ def _contacts_text(contacts: Optional[Dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def _contacts_html(contacts: Optional[Dict[str, str]]) -> str:
+    """The same contacts as clickable mailto links (HTML part of a mail)."""
+    contacts = contacts or {}
+    pedro = contacts.get("pedro") or ""
+    luca = contacts.get("luca") or ""
+    links = []
+    if pedro:
+        links.append(f'<a href="mailto:{_esc(pedro)}">Pedro Braun</a> ({_esc(pedro)})')
+    if luca:
+        links.append(f'<a href="mailto:{_esc(luca)}">Luca Reichert</a> ({_esc(luca)})')
+    return " or ".join(links)
+
+
+def _exception_flags(ctx: Dict[str, Any]) -> tuple:
+    """Is this request a metallic sample, an MS-coupled one, or both?
+
+    The flags travel in the context when the caller knows them. They are also
+    readable from the consultation reasons the form sent: a request only lands
+    in those two groups after a consultation, so a caller that builds the
+    context from the NOMAD entry alone still produces the right warning.
+    """
+    reasons = " ".join(str(reason).lower() for reason in (ctx.get("consultation") or []))
+    params = ctx.get("parameters") or {}
+    coupled = str(params.get("ms_coupling") or "").lower().startswith("coupled")
+    metal = bool(ctx.get("metallic")) or "metallic" in reasons
+    ms = bool(ctx.get("ms_coupling")) or coupled or "mass-spectrometer" in reasons
+    return metal, ms
+
+
+def _subject_prefix(metal: bool, ms: bool) -> str:
+    """The subject tag an operator can filter on - one glance, no reading."""
+    if metal and ms:
+        return "[METAL+MS] "
+    if metal:
+        return "[METAL] "
+    if ms:
+        return "[MS] "
+    return ""
+
+
+def _warning_lines(metal: bool, ms: bool) -> List[str]:
+    """The plaintext warning section for the operator mail (empty if neither)."""
+    lines: List[str] = []
+    if metal:
+        lines += ["", *METAL_WARNING]
+    if ms:
+        lines += ["", *MS_WARNING]
+    return lines
+
+
+def _warning_paragraphs(metal: bool, ms: bool) -> List[str]:
+    """The same warnings for the HTML part - as its own paragraphs."""
+    out: List[str] = []
+    if metal:
+        out += [f'<strong style="color:#b45309">{METAL_WARNING[0]}</strong>',
+                *METAL_WARNING[1:]]
+    if ms:
+        out += [f'<strong style="color:#b45309">{MS_WARNING[0]}</strong>',
+                *MS_WARNING[1:]]
+    return out
+
+
+# The warning block. The sign is written as an escape, so the source file stays
+# plain ASCII where it matters and no editor can turn the sign into a dash.
+WARN_SIGN = "\u26a0"
+METAL_WARNING = (
+    f"{WARN_SIGN} METALLIC SAMPLE - alumina crucible, confirm before starting",
+    "  Metallic samples need an aluminium crucible. Check that one is available "
+    "and order it if not.",
+    "  Do not start the run before the requester confirmed the measurement with "
+    "the lab.",
+)
+MS_WARNING = (
+    f"{WARN_SIGN} MS COUPLING - manual workflow, prepare the coupling before starting",
+    "  The mass spectrometer has to be prepared by hand for this run. It is not "
+    "part of the standard setup.",
+    "  The requester agreed this with the lab before submitting.",
+)
+
+
 # ── request created ─────────────────────────────────────────────────────────
 
 def request_created_operator(ctx: Dict[str, Any]) -> Message:
     """Goes to the operators: what to write on the sample and how it is set up."""
     code = ctx.get("code", "")
     sample = ctx.get("sample_name", "")
-    subject = f"[TGA] New request {code} - {sample}".strip()
+    # Der Betreff-Praefix ist der einzige Hinweis, den ein Operator ohne
+    # Oeffnen der Mail sieht: [METAL] / [MS] / [METAL+MS].
+    metal, ms = _exception_flags(ctx)
+    subject = f"{_subject_prefix(metal, ms)}[TGA] New request {code} - {sample}".strip()
     params = _parameter_lines(ctx.get("parameters"))
     consultation = ctx.get("consultation") or []
 
@@ -105,10 +193,13 @@ def request_created_operator(ctx: Dict[str, Any]) -> Message:
         f"Write this code on the sample and on the crucible.",
         f"Sample name: {sample}",
         f"Requester: {ctx.get('requester', '')} <{ctx.get('requester_email', '')}>",
-        "",
-        "Parameters",
-        *params,
     ]
+    # Warnungen stehen bewusst VOR den Parametern: was zu tun ist, vor dem
+    # Setup. Plaintext, damit sie auch ohne HTML-Client ankommen.
+    warnings = _warning_lines(metal, ms)
+    if warnings:
+        text_lines += ["", *warnings]
+    text_lines += ["", "Parameters", *params]
     if consultation:
         text_lines += ["", "Needs agreement with the lab before it runs",
                        *[f"  - {reason}" for reason in consultation]]
@@ -120,7 +211,7 @@ def request_created_operator(ctx: Dict[str, Any]) -> Message:
         "A new TGA request was submitted and is waiting for measurement.",
         f"Write sample code {code} on the sample and on the crucible.",
         f"Requester: {ctx.get('requester', '')} <{ctx.get('requester_email', '')}>",
-    ], bullets=params, action=action)
+    ], bullets=params, action=action, raw=_warning_paragraphs(metal, ms))
     return subject, "\n".join(text_lines), html
 
 
@@ -128,6 +219,7 @@ def request_created_user(ctx: Dict[str, Any]) -> Message:
     """Goes to the requester: what to write on the sample, where to bring it."""
     code = ctx.get("code", "")
     sample = ctx.get("sample_name", "")
+    # Kein Praefix fuer den Antragsteller: er weiss, was er beantragt hat.
     subject = f"[TGA] Request received: {sample} ({code})".strip()
     params = _parameter_lines(ctx.get("parameters"))
     contacts = ctx.get("contacts") or {}
@@ -152,13 +244,20 @@ def request_created_user(ctx: Dict[str, Any]) -> Message:
         text_lines += ["", "The lab has to confirm these points before the measurement:",
                        *[f"  - {reason}" for reason in ctx.get("consultation")]]
     text_lines += ["", "NOMAD entry", ctx.get("entry_url", "")]
+    # Fragen sollen nicht im Nichts landen: die Kontakte gehoeren in jede
+    # Bestaetigung, nicht nur in die Ergebnis-Mail.
+    text_lines += ["", "Questions about this measurement?",
+                   "Write to the lab:", _contacts_text(contacts)
+                   or "  (contacts are not configured yet)"]
     action = {"Open your request in NOMAD": ctx.get("entry_url", "")} if ctx.get("entry_url") else None
     html = _html(subject, [
         f"Your TGA request for {sample} was submitted.",
         f"Write sample code {code} on the sample you hand in.",
         "Agree the drop-off with the lab by email before you bring the sample in.",
         "Drop-off: " + (ctx.get("drop_off") or "").replace("\n", ", "),
-    ], bullets=params, action=action)
+        "Questions about this measurement? Write to the lab.",
+    ], bullets=params, action=action,
+        raw=[f"<p>{_contacts_html(contacts)}</p>"] if _contacts_html(contacts) else None)
     return subject, "\n".join(text_lines), html
 
 
