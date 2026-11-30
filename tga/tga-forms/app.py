@@ -18,6 +18,7 @@ from starlette.requests import Request
 from session_email import email_from_token
 
 import nomad_api
+import templates as templates_mod
 import ui_notify
 from notify import settings as settings_mod
 from style_css import CSS
@@ -890,6 +891,192 @@ btn_submit = None
 result_box = None
 
 
+# ── Templates: the gallery above the form and the save dialog ───────────────
+
+def template_user_id(user: dict | None) -> str:
+    """Stable key for one requester's template list.
+
+    The NOMAD user id wins (it is what the entry, the operator app and the mail
+    use); the login token carries it as ``sub`` (Keycloak) or ``user`` (NOMAD's
+    own token). A name is only a last resort - it is not unique.
+    """
+    user = user or {}
+    return str(user.get('sub') or user.get('user') or user.get('email')
+               or user.get('username') or '').strip()
+
+
+def template_apply(tpl: dict, refresh_ui=None):
+    """Load a template into the session and redraw the dependent widgets."""
+    form, segments = templates_mod.apply_template(tpl, get_form(), get_segments())
+    get_form().clear()
+    get_form().update(form)
+    st()['segments'] = segments
+    user = current_user() or {}
+    uid = template_user_id(user)
+    if uid and tpl.get('id'):
+        try:
+            templates_mod.mark_used(uid, tpl['id'])
+        except Exception:
+            pass          # counting is a nicety, never a reason to fail the apply
+    update_method_suggestion()
+    update_runtime_label()
+    update_consult_box()
+    update_metal_warning()
+    update_ms_warning()
+    if refresh_ui:
+        refresh_ui()
+    ui.notify(f'Template "{tpl.get("name", "")}" applied', type='positive')
+
+
+def template_save_dialog(segments_now, default_name=''):
+    """Dialog: store the current form as a named template."""
+    user = current_user() or {}
+    uid = template_user_id(user)
+    if not uid:
+        ui.notify('Sign in again to save a template.', type='warning')
+        return
+    with ui.dialog() as dialog, ui.card().classes('w-[26rem] gap-3'):
+        ui.label('Save as template').classes('tga-section-title')
+        ui.label('Sample name, your email and the confirmations are not part of a '
+                 'template - they belong to the request you are filling in now.'
+                 ).classes('tga-hint')
+        name_in = ui.input('Template name', value=default_name).props('outlined dense') \
+            .classes('w-full')
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=dialog.close).props('flat')
+
+            def do_save():
+                try:
+                    templates_mod.save_template(uid, name_in.value or '',
+                                                get_form(), segments_now)
+                except ValueError as e:
+                    ui.notify(str(e), type='warning')
+                    return
+                ui.notify(f'Template "{name_in.value.strip()}" saved',
+                          type='positive')
+                dialog.close()
+
+            ui.button('Save', icon='save', on_click=do_save).props('unelevated')
+    dialog.open()
+
+
+def template_import_nomad(uid: str, token: str, refresh_ui=None):
+    """Offer the requester's own past requests as templates.
+
+    Reads the entries the account can already see (no extra permission), turns
+    each TgaMeasurement into a template and stores the chosen one. This is the
+    "from NOMAD import" half of DIT-196: the form and NOMAD do not share a file
+    format, but they do share the entry.
+    """
+    rows = []
+    try:
+        rows = nomad_api.list_my_tga_entries(token) or []
+    except Exception as e:
+        ui.notify(f'Could not read past requests: {e}', type='negative')
+        return
+    if not rows:
+        ui.notify('No past TGA requests found for this account.', type='info')
+        return
+    with ui.dialog() as dialog, ui.card().classes('w-[34rem] gap-3'):
+        ui.label('Import a past request as template').classes('tga-section-title')
+        ui.label('Pick one of your earlier requests. Sample name and email are '
+                 'not copied - only the procedure and the settings.'
+                 ).classes('tga-hint')
+        picked = {'value': None}
+        with ui.column().classes('w-full gap-1 max-h-72 overflow-auto'):
+            for row in rows[:40]:
+                with ui.row().classes('w-full items-center gap-2 tga-tpl-row'):
+                    ui.label(str(row.get('label') or row.get('sample') or '-')[:70]) \
+                        .classes('flex-1 text-sm truncate')
+                    ui.button('Use', icon='download',
+                              on_click=lambda r=row: picked.update(value=r)) \
+                        .props('flat dense no-caps').classes('text-xs')
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=dialog.close).props('flat')
+
+            def do_import():
+                row = picked['value']
+                if not row:
+                    ui.notify('Pick a request first.', type='warning')
+                    return
+                tpl = templates_mod.from_nomad_entry(row.get('entry') or {})
+                if not tpl:
+                    ui.notify('That request carries nothing to import.',
+                              type='warning')
+                    return
+                try:
+                    templates_mod.save_template(uid, tpl['name'], tpl['form'],
+                                                tpl['segments'], source='nomad')
+                except ValueError as e:
+                    ui.notify(str(e), type='warning')
+                    return
+                ui.notify(f'Imported "{tpl["name"]}"', type='positive')
+                dialog.close()
+                if refresh_ui:
+                    refresh_ui()
+
+            ui.button('Import', icon='file_download', on_click=do_import) \
+                .props('unelevated')
+    dialog.open()
+
+
+def build_template_gallery(user: dict | None, render_form=None):
+    """One row above the form: apply a saved template, save, import, delete.
+
+    "Often used" is not a second list: a template moves to the front as soon as
+    it was applied twice, which is what the low-priority wish in DIT-233 asked
+    for without adding an extra grouping the requester has to understand.
+    """
+    uid = template_user_id(user)
+    with ui.element('div').classes('tga-panel tga-tpl-panel'):
+        with ui.row().classes('items-center gap-2 w-full'):
+            ui.icon('bookmarks', color=ACCENT).classes('tga-section-icon')
+            with ui.column().classes('gap-0 flex-1'):
+                ui.label('Templates').classes('tga-section-title')
+                ui.label('Reuse a saved procedure, or keep the one you just typed '
+                         'for next time.').classes('tga-section-sub')
+        box = ui.row().classes('w-full gap-2 flex-wrap mt-2 items-center')
+
+        def redraw():
+            box.clear()
+            with box:
+                entries = []
+                if uid:
+                    try:
+                        entries = templates_mod.list_templates(uid)
+                    except Exception:
+                        entries = []
+                if not entries:
+                    ui.label('No saved templates yet.').classes('tga-hint')
+                for tpl in entries:
+                    often = int(tpl.get('used') or 0) >= 2
+                    with ui.row().classes('items-center gap-1 tga-tpl-chip'):
+                        label = tpl.get('name', '?')
+                        btn = ui.button(label, icon='star' if often else 'bookmark',
+                                        on_click=lambda t=tpl: (template_apply(t, redraw),
+                                                                render_form and render_form()))
+                        btn.props('outline dense no-caps').classes('tga-tpl-apply')
+                        if often:
+                            btn.tooltip('Often used')
+                        ui.button('', icon='delete_outline',
+                                  on_click=lambda t=tpl: (
+                                      templates_mod.delete_template(uid, t['id']),
+                                      redraw())) \
+                            .props('flat dense round size=sm color=grey-6') \
+                            .tooltip('Delete this template')
+                with ui.row().classes('items-center gap-1'):
+                    ui.button('Save current as template', icon='add',
+                              on_click=lambda: template_save_dialog(
+                                  [dict(s) for s in get_segments()],
+                                  get_form().get('sample_name') or 'New template')) \
+                        .props('flat dense no-caps').classes('tga-tpl-save')
+                    ui.button('From my NOMAD requests', icon='cloud_download',
+                              on_click=lambda: template_import_nomad(
+                                  uid, auth_token(), redraw)) \
+                        .props('flat dense no-caps').classes('tga-tpl-import')
+        redraw()
+
+
 # ── Dark mode (element created per page build; never cache across clients) ──
 
 
@@ -956,6 +1143,10 @@ def index(request: Request):
                      'a NOMAD entry that the TGA operator will run on the instrument.') \
                 .classes('tga-hero-sub')
 
+
+        # Templates sit above the sample section: reusing a procedure is the
+        # first thing a returning requester wants (DIT-196).
+        build_template_gallery(user, render_form=rebuild_segments)
 
         # 1. Sample
         with ui.element('div').classes('tga-panel'):

@@ -230,6 +230,61 @@ def find_newest_upload(token: str, name_prefix: str) -> Optional[str]:
     return None
 
 
+def list_my_tga_entries(token: str, limit: int = 40) -> list:
+    """The requester's own past TGA requests, newest first (for templates).
+
+    Reads the uploads the token may already see and pulls the TGA archive of
+    each one. Nothing is written and no extra scope is needed beyond what the
+    form uses to submit.
+
+    Each row: {'label', 'sample', 'upload_id', 'entry': <archive data dict>}.
+    """
+    import time
+    rows = []
+    st, resp = api_json('GET', '/uploads?page_size=50&order=desc', token)
+    data = resp.get('data', resp) if isinstance(resp, dict) else []
+    if isinstance(data, dict):
+        data = data.get('uploads', [])
+    for up in (data if isinstance(data, list) else []):
+        if len(rows) >= limit:
+            break
+        uid = up.get('upload_id')
+        name = str(up.get('upload_name') or '')
+        if not uid or not name.lower().startswith('tga request'):
+            continue
+        try:
+            st2, entries = api_json('GET', f'/uploads/{uid}/entries', token)
+        except Exception:
+            continue
+        ent = entries.get('data', entries) if isinstance(entries, dict) else entries
+        if not isinstance(ent, list):
+            continue
+        for e in ent:
+            md = (e.get('entry_metadata') or {}) if isinstance(e, dict) else {}
+            if 'TgaMeasurement' not in str(md.get('entry_type', '')):
+                continue
+            eid = e.get('entry_id')
+            if not eid:
+                continue
+            try:
+                st3, archive = api_json(
+                    'GET', f'/uploads/{uid}/archive/{eid}', token)
+            except Exception:
+                continue
+            arc = (archive.get('data') or {}).get('archive') or {}
+            payload = arc.get('data') or {}
+            if not payload:
+                continue
+            sample = str((payload.get('sample') or {}).get('sample_name') or '')
+            proc = str(payload.get('procedure_name') or '')
+            label = ' - '.join(x for x in (sample, proc) if x) or name
+            rows.append({'label': label, 'sample': sample, 'upload_id': uid,
+                         'entry': {'data': payload}})
+            break
+        time.sleep(0)     # keep the loop cooperative without slowing it down
+    return rows
+
+
 def upload_state(token: str, upload_id: str) -> Dict[str, Any]:
     st, resp = api_json('GET', f'/uploads/{upload_id}', token)
     data = resp.get('data', resp) if isinstance(resp, dict) else {}
