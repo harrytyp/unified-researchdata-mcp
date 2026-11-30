@@ -338,6 +338,15 @@ def make_card(backend: Backend, r: dict, parent=None):
                 if r.get('ms_coupling'):
                     ui.icon('science').classes('text-deep-purple-5 text-base tga-flag-ms') \
                         .tooltip(_('flag_ms'))
+                # Sync state: a sample whose upload/trigger is waiting or retrying
+                # must look different from one that is simply done. Without this
+                # the operator sees a card that "does nothing" while the app is
+                # actually retrying in the background.
+                _qm = backend.queue_marker(uid) if hasattr(backend, 'queue_marker') else None
+                if _qm:
+                    ui.icon(_qm.get('icon') or 'sync') \
+                        .classes(f"text-{_qm.get('color', 'orange-7')} text-base tga-flag-queue") \
+                        .tooltip(_qm.get('tooltip') or _qm.get('text') or '')
                 # Selection toggle (separate click target on the card).
                 # Update the icon + border immediately (no full redraw — the
                 # board rebuild only happens on the next sync otherwise, which

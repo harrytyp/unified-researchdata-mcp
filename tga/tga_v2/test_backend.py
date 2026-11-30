@@ -277,6 +277,9 @@ class BusyClient(FakeClient):
 b6 = Backend(client=BusyClient())
 b6.config['sample_status'] = {}
 b6.config['slot_assignments'] = {}
+# A queue entry left over from an earlier test would make the dedupe path
+# return early - this test is about ONE fresh upload, so start clean.
+b6.config['work_queue'] = []
 b6.refresh()
 res6 = Path(_tmp) / 'TRIOS' / 'Data6'
 res6.mkdir(parents=True, exist_ok=True)

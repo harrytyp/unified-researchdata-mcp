@@ -5,6 +5,8 @@ Contains: config, sample status, entry metadata helpers, slot assignment
 All state lives in a single Backend instance owned by the UI.
 """
 import json
+import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -64,6 +66,11 @@ DEFAULT_CONFIG = {
                                   # restart (EXE started AFTER TRIOS finished) does NOT re-upload
                                   # files that are already in NOMAD, but DOES pick up files that
                                   # were present before the app started and never uploaded.
+    # WP-ROBUST: durable work queue. Every intended action (download, upload,
+    # process trigger, slot assignment) is written here BEFORE it is attempted
+    # and removed only after it succeeded; pending entries are retried on every
+    # watcher tick. Additive key with a default, so older configs stay readable.
+    'work_queue': [],              # [{'id','action','uid','ts','attempts','last_error',...}]
 }
 
 STATUSES = ('pending', 'received', 'assigned', 'measured')
@@ -104,9 +111,18 @@ def load_config():
 
 
 def save_config(cfg):
+    """Write the config atomically (tmp file + replace).
+
+    A crash in the middle of the write leaves the previous config intact
+    instead of a half-written JSON file (WP-ROBUST). The lock keeps two
+    threads (watcher tick, trigger thread) from interleaving.
+    """
     try:
-        with open(CONFIG_FILE, 'w') as f:
-            json.dump(cfg, f, indent=2)
+        with _CONFIG_LOCK:
+            tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, indent=2)
+            os.replace(tmp, CONFIG_FILE)
     except Exception as e:
         raise RuntimeError(f'Could not save config: {e}')
 
@@ -192,6 +208,101 @@ def patch_tprc_slot_guid(data, slot_label):
 # above 05 is one of the lab's own.
 EXTERNAL_SLOTS = 5
 
+# ─── Durable work queue ───────────────────────────────────────
+#
+# WP-ROBUST: nothing may be lost, every step resumes where it stopped.
+# An intended action is appended to config['work_queue'] BEFORE it is tried and
+# removed only after it succeeded. A failed action stays in the queue with an
+# attempt counter; watcher_tick() (and the app start) retries whatever is still
+# pending. After MAX_ATTEMPTS the entry turns into state 'failed': it stays in
+# the queue for the operator to see (card marker + log) but is not retried.
+QUEUE_ACTIONS = ('download_tprc', 'upload_result', 'trigger_process', 'assign_slot')
+MAX_ATTEMPTS = 5
+_CONFIG_LOCK = threading.RLock()
+
+
+def queue_id(action, uid, extra=''):
+    """Stable id of a queue entry - a retry must find the SAME entry, not add one."""
+    return f'{action}:{uid}:{extra}'
+
+
+def queue_entries(cfg):
+    """Queue as list (never trust the raw config type)."""
+    q = cfg.get('work_queue')
+    if not isinstance(q, list):
+        q = cfg['work_queue'] = []
+    return q
+
+
+def queue_entry(cfg, qid):
+    return next((e for e in queue_entries(cfg) if isinstance(e, dict)
+                 and e.get('id') == qid), None)
+
+
+def queue_enqueue(cfg, action, uid, extra='', **fields):
+    """Write the intent to the queue and persist it. Returns the entry.
+
+    Idempotent: the same (action, uid, extra) twice returns the existing entry
+    instead of adding a second one - watcher ticks re-run constantly.
+    """
+    if action not in QUEUE_ACTIONS:
+        raise ValueError(f'unknown queue action {action}')
+    qid = queue_id(action, uid, extra)
+    e = queue_entry(cfg, qid)
+    if e is not None:
+        return e
+    e = {'id': qid, 'action': action, 'uid': uid,
+         'ts': datetime.now().isoformat(timespec='seconds'),
+         'attempts': 0, 'state': 'pending', 'last_error': ''}
+    if extra:
+        e['key'] = extra
+    e.update(fields)
+    queue_entries(cfg).append(e)
+    save_config(cfg)
+    return e
+
+
+def queue_remove(cfg, qid):
+    """Drop an entry after it succeeded; persists only when something changed."""
+    q = queue_entries(cfg)
+    keep = [e for e in q if not (isinstance(e, dict) and e.get('id') == qid)]
+    if len(keep) == len(q):
+        return False
+    cfg['work_queue'] = keep
+    save_config(cfg)
+    return True
+
+
+def queue_fail(cfg, qid, error):
+    """Count a failed attempt. Returns the entry, or None if it is gone.
+
+    state stays 'pending' below MAX_ATTEMPTS and flips to 'failed' at the
+    limit - the entry then stays visible but is no longer retried.
+    """
+    e = queue_entry(cfg, qid)
+    if e is None:
+        return None
+    e['attempts'] = int(e.get('attempts') or 0) + 1
+    e['last_error'] = str(error)[:300]
+    e['last_attempt'] = datetime.now().isoformat(timespec='seconds')
+    if e['attempts'] >= MAX_ATTEMPTS:
+        e['state'] = 'failed'
+    save_config(cfg)
+    return e
+
+
+def queue_pending(cfg):
+    """Entries that still deserve a retry (not done, not given up)."""
+    return [e for e in queue_entries(cfg)
+            if isinstance(e, dict) and e.get('state', 'pending') == 'pending']
+
+
+def queue_for(cfg, uid):
+    """Live queue entries of one sample (for the card marker)."""
+    return [e for e in queue_entries(cfg)
+            if isinstance(e, dict) and e.get('uid') == uid
+            and e.get('state') != 'done']
+
 
 def by_registration(rows):
     """Sort samples by the date their request arrived, oldest first.
@@ -237,6 +348,18 @@ class Backend:
         self.watcher_running = False
         self.last_scan = None
         self.on_log = None           # callback(ts, tag, msg) — set by UI
+        # Trigger timings. Attributes, not constants, so a test can drive the
+        # thread synchronously without waiting 5 real seconds (WP-ROBUST).
+        self.trigger_grace = 5.0     # let the PUT workflow register first
+        self.trigger_retry_delay = 6.0
+        self.trigger_idle_timeout = 180
+        self.trigger_attempts = 3    # 'still processing' retries per run
+        self._trigger_threads = {}   # uid -> Thread (no double trigger)
+        self._trigger_lock = threading.Lock()
+        # Marker "already tried in this tick". Must NOT be '' - a failed entry
+        # written by an earlier run also carries '' , and comparing equal would
+        # skip it forever, so nothing would ever be retried after a restart.
+        self._queue_tick = datetime.now().isoformat(timespec='microseconds')
 
     # ── Logging ────────────────────────────────────────────────
 
@@ -247,6 +370,170 @@ class Backend:
             self.log_lines = self.log_lines[-500:]
         if self.on_log:
             self.on_log(*entry)
+
+    # ── Work queue (WP-ROBUST) ────────────────────────────────
+
+    def queue_for(self, uid):
+        """Live queue entries of one sample (card marker, detail panel)."""
+        return queue_for(self.config, uid)
+
+    def queue_state(self):
+        """Aggregate queue state for the footer/status line."""
+        entries = [e for e in queue_entries(self.config) if isinstance(e, dict)]
+        pending = [e for e in entries if e.get('state', 'pending') == 'pending']
+        return {
+            'total': len(entries),
+            'pending': len(pending),
+            'retrying': len([e for e in pending if int(e.get('attempts') or 0) > 0]),
+            'failed': len([e for e in entries if e.get('state') == 'failed']),
+        }
+
+    def queue_marker(self, uid):
+        """What the card must show for this sample, or None.
+
+        {'level': 'retry'|'failed', 'icon', 'color', 'text', 'tooltip'}
+        A permanent failure must be visible where the operator works, not only
+        in the log - the card carries 'gave up' instead of silently doing
+        nothing every 15 s.
+        """
+        entries = [e for e in self.queue_for(uid)
+                   if e.get('action') in ('upload_result', 'trigger_process', 'download_tprc')]
+        if not entries:
+            return None
+        failed = [e for e in entries if e.get('state') == 'failed']
+        if failed:
+            e = failed[0]
+            return {'level': 'failed', 'icon': 'error', 'color': 'red-6',
+                    'text': f'{len(failed)} step(s) gave up',
+                    'tooltip': f'{e.get("action")} stopped after {MAX_ATTEMPTS} tries: '
+                               f'{e.get("last_error") or "unknown error"}'}
+        best = max(entries, key=lambda e: int(e.get('attempts') or 0))
+        attempts = int(best.get('attempts') or 0)
+        if attempts <= 0:
+            return None
+        return {'level': 'retry', 'icon': 'sync', 'color': 'orange-7',
+                'text': f'retrying ({attempts}/{MAX_ATTEMPTS})',
+                'tooltip': f'{best.get("action")} failed: {best.get("last_error") or "?"} '
+                           f'- next try on the next watcher tick'}
+
+    def _queue_log_fail(self, entry, error):
+        """One log line per failed attempt: 'retrying (2/5)' or 'gave up'."""
+        if entry is None:
+            return
+        label = f'{entry.get("action")} {str(entry.get("uid") or "")[:8]}'
+        n = int(entry.get('attempts') or 0)
+        if entry.get('state') == 'failed':
+            self.log(f'{label}: gave up after {n} tries - {error}', 'err')
+        else:
+            self.log(f'{label}: retrying ({n}/{MAX_ATTEMPTS}) - {error}', 'warn')
+
+    def _queue_attempt(self, qid, job):
+        """Run one queue job; count a failed attempt instead of raising.
+
+        The entry was written BEFORE the attempt (queue_enqueue persisted it),
+        so even a hard crash between the two leaves the intent on disk.
+        """
+        e = queue_entry(self.config, qid)
+        if e is None:
+            return False
+        try:
+            job()
+        except Exception as ex:
+            entry = queue_fail(self.config, qid, ex)
+            if entry is not None:
+                entry['tick'] = self._queue_tick
+                try:
+                    save_config(self.config)
+                except Exception:
+                    pass
+            self._queue_log_fail(entry, ex)
+            return False
+        queue_remove(self.config, qid)
+        return True
+
+    def _run_entry(self, e):
+        """Run one queue entry once. Returns ('done', result) or ('retry', error).
+
+        Both the manual actions and the tick share this, so a retry follows the
+        exact same path as the first attempt.
+        """
+        if e is None:
+            return 'retry', 'queue entry missing'
+        qid = e['id']
+        before = queue_entry(self.config, qid)
+        if before is None:
+            return 'retry', 'queue entry missing'
+        if before.get('state') == 'failed':
+            return 'retry', before.get('last_error') or 'gave up earlier'
+        try:
+            result = self._dispatch(before)
+        except Exception as ex:
+            entry = queue_fail(self.config, qid, ex)
+            if entry is not None:
+                entry['tick'] = self._queue_tick
+                try:
+                    save_config(self.config)
+                except Exception:
+                    pass
+            self._queue_log_fail(entry, ex)
+            return 'retry', str(ex)
+        queue_remove(self.config, qid)
+        return 'done', result
+
+    def _raw_names(self, uid):
+        """Raw file names of an upload (raises - a listing failure is not 'empty')."""
+        return {str(f.get('path', f.get('name', '')))
+                for f in (self.client.list_raw_files(uid) or [])}
+
+    def _dispatch(self, e):
+        """Execute one queue entry by name; returns the job's result."""
+        action = e.get('action')
+        if action == 'upload_result':
+            return self._job_upload(e)
+        if action == 'download_tprc':
+            return self._job_download(e)
+        if action == 'assign_slot':
+            return self._job_assign(e)
+        if action == 'trigger_process':
+            return self._job_trigger(e)
+        self.log(f'Queue: dropping unknown action {action!r}', 'warn')
+        queue_remove(self.config, e['id'])
+        return None
+
+    def process_queue(self):
+        """Retry every pending queue entry ONCE. Returns (done, retrying, failed).
+
+        Called on app start and at the end of every watcher tick - so a restart
+        and a recovered network both resume where the action stopped. An entry
+        already attempted in this tick is skipped (one attempt per tick, so a
+        flapping server cannot burn the whole budget in one pass).
+        """
+        done = retrying = failed = 0
+        # Every call is one pass: stamp a fresh marker so entries written by an
+        # earlier run (or by a failing attempt) get their chance now.
+        self._queue_tick = datetime.now().isoformat(timespec='microseconds')
+        for snap in queue_pending(self.config):
+            qid = snap.get('id')
+            e = queue_entry(self.config, qid)
+            if e is None or e.get('tick') == self._queue_tick:
+                continue
+            # A trigger waits for its upload (restart between PUT and trigger).
+            after = e.get('after')
+            if after and queue_entry(self.config, after) is not None:
+                continue
+            # _run_entry (not _dispatch) is what removes a finished entry and
+            # counts the attempts - calling _dispatch here left every success
+            # in the queue and retried it forever.
+            kind, val = self._run_entry(e)
+            if kind == 'done':
+                done += 1
+            else:
+                entry = queue_entry(self.config, qid)
+                if entry is not None and entry.get('state') == 'failed':
+                    failed += 1
+                else:
+                    retrying += 1
+        return done, retrying, failed
 
     # ── Status ─────────────────────────────────────────────────
 
@@ -908,29 +1195,71 @@ class Backend:
         ``{Sample}_{Slot}.tprc`` (the slot_filename convention) instead of
         the raw upload name — so TRIOS exports (named after the method file)
         keep the slot in their stem and the watcher can map them back.
+
+        WP-ROBUST: the intent is written to the work queue FIRST and removed
+        only after the file is on disk. A failed download therefore stays
+        queued and is retried on the next watcher tick instead of vanishing.
         """
-        import_dir = Path(import_dir or self.config.get('trios_import_dir', ''))
-        import_dir.mkdir(parents=True, exist_ok=True)
-        # Gas/Fluss-Satz des Samples gehört in den geloggten Vorgang (die
-        # .tprc-Datei bleibt unverändert - siehe gas_log_line()).
+        e = queue_enqueue(self.config, 'download_tprc', uid,
+                          extra=f'plain:{Path(import_dir).name if import_dir else ""}',
+                          mode='plain', import_dir=str(import_dir or ''))
+        kind, val = self._run_entry(e)
+        if kind != 'done':
+            raise RuntimeError(str(val))
+        return val or []
+
+    def _job_download(self, e):
+        """Queue job: fetch the .tprc files of one upload into the TPRC folder.
+
+        Writes to ``.tmp_<name>`` and renames only after a complete download, so
+        a dropped connection never leaves a half .tprc for TRIOS to pick up.
+        """
+        uid = e['uid']
+        mode = e.get('mode', 'plain')
+        folder = Path(e.get('import_dir') or self.config.get('trios_import_dir', '') or '.')
+        folder.mkdir(parents=True, exist_ok=True)
+        row = next((r for r in self.uploads if r.get('upload_id') == uid), None)
         gas_line = self.gas_log_line(uid)
-        if gas_line:
+        if gas_line and mode == 'plain':
             self.log(gas_line, 'info')
-        files = self.client.list_raw_files(uid) or []
-        row = next((r for r in self.uploads if r['upload_id'] == uid), None)
-        slot = self.slot_for(uid)
+        files = self.client.list_raw_files(uid) or []   # raises -> attempt counts
         saved = []
         for f in files:
             fname = f.get('path', f.get('name', '')) if isinstance(f, dict) else str(f)
-            if str(fname).lower().endswith('.tprc'):
-                dest_name = Path(fname).name
-                if slot and row:
-                    dest_name = slot_filename(row.get('sample', ''), slot, uid)
-                dest = import_dir / dest_name
-                n = self.client.download_raw(uid, fname, str(dest))
+            if not str(fname).lower().endswith('.tprc'):
+                continue
+            size = int((f.get('size') or 0) if isinstance(f, dict) else 0)
+            if mode == 'auto':
+                dest_name = (self._auto_tprc_name(row or {'upload_id': uid}, uid, folder, size)
+                             if row else Path(fname).name)
+            else:
+                slot = self.slot_for(uid)
+                dest_name = (slot_filename(row.get('sample', ''), slot, uid)
+                             if (slot and row) else Path(fname).name)
+            dest = folder / dest_name
+            if dest.exists() and (size <= 0 or dest.stat().st_size == size):
+                # Already there (restart after a successful download).
                 self.file_owner[dest.name] = uid
-                self.log(f'Downloaded {Path(fname).name} ({n} B)', 'ok')
-                saved.append(str(dest))
+                continue
+            tmp = folder / f'.tmp_{dest_name}'
+            try:
+                self.client.download_raw(uid, fname, str(tmp))
+                got = tmp.stat().st_size
+                if got <= 0:
+                    raise RuntimeError(f'empty download {dest_name}')
+                os.replace(tmp, folder / dest_name)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+            self.file_owner[dest.name] = uid
+            if mode == 'auto':
+                self.log(f'auto-downloaded {dest.name}', 'ok')
+            else:
+                self.log(f'Downloaded {Path(fname).name} ({got} B)', 'ok')
+            saved.append(str(folder / dest_name))
         return saved
 
     def save_slot_files(self, assignments, import_dir=None):
@@ -939,6 +1268,10 @@ class Backend:
         assignments: list of {'upload_id', 'sample'} — slots are assigned HERE
         (atomically with the file work), not by the caller, so a concurrent
         watcher tick cannot hand out the same slot twice.
+
+        WP-ROBUST: every assignment is a queued 'assign_slot' entry, written
+        before the download. The chosen slot is stored IN the entry, so a retry
+        after a crash uses the same number instead of handing out a new one.
         """
         import_dir = Path(import_dir or self.config.get('trios_import_dir', ''))
         import_dir.mkdir(parents=True, exist_ok=True)
@@ -949,44 +1282,103 @@ class Backend:
         assignments = sorted(assignments,
                              key=lambda a: (times.get(a.get('upload_id'), ''),
                                             str(a.get('upload_id') or '')))
-        used = {self.slot_for(r['upload_id'])
-                for r in self.uploads if self.slot_for(r['upload_id'])}
-        # Anzahl der Pan-Positionen kommt aus den Settings (DEFAULT_CONFIG
-        # num_pans), nicht mehr aus der harten 30.
-        num_pans = int(self.config.get('num_pans', 30))
-        free = [f'{n:02d}' for n in range(1, num_pans + 1) if f'{n:02d}' not in used]
         ok, failed = [], []
         for a in assignments:
+            uid = a.get('upload_id') or '?'
             try:
-                uid = a['upload_id']
-                files = self.client.list_raw_files(uid) or []
-                rel = next((str(f.get('path', f.get('name', ''))) for f in files
-                            if str(f.get('path', f.get('name', ''))).lower().endswith('.tprc')), None)
-                if not rel:
-                    raise RuntimeError('no .tprc in this upload')
-                # Take the slot ONLY after the .tprc exists — otherwise a
-                # failed sample burns a slot number (slots shift: 3-4 statt
-                # 1-2 for the samples that DO have a tprc).
-                if not free:
-                    raise RuntimeError('no free slot left')
-                slot = free.pop(0)
-                new_name = slot_filename(a.get('sample', ''), slot, uid)
-                gas_line = self.gas_log_line(uid)
-                if gas_line:
-                    self.log(gas_line, 'info')
-                tmp = import_dir / f'.tmp_{Path(rel).name}'
-                self.client.download_raw(uid, rel, str(tmp))
-                dest = import_dir / new_name
-                dest.write_bytes(tmp.read_bytes())
-                tmp.unlink(missing_ok=True)
-                self.file_owner[dest.name] = uid
-                self.assign_slot(uid, slot)
-                self.log(f'Slot {slot}: {new_name} ready', 'ok')
-                ok.append(str(dest))
+                e = queue_enqueue(self.config, 'assign_slot', uid, sample=a.get('sample') or '',
+                                  import_dir=str(import_dir))
+                kind, val = self._run_entry(e)
+                if kind == 'done' and isinstance(val, dict):
+                    ok.append(val.get('dest') or '')
+                else:
+                    failed.append(str(val))
             except Exception as e:
-                self.log(f'Slot assignment failed ({a.get("upload_id", "?")}): {e}', 'err')
+                self.log(f'Slot assignment failed ({uid}): {e}', 'err')
                 failed.append(str(e))
         return ok, failed
+
+    def used_slots(self):
+        """Slot labels currently taken (from the persisted assignments)."""
+        out = set()
+        for _uid, a in (self.config.get('slot_assignments') or {}).items():
+            if isinstance(a, dict) and a.get('slot'):
+                out.add(str(a['slot']))
+        return out
+
+    def next_free_slot(self, qid=None):
+        """Lowest free slot label, else None.
+
+        Slots held by other PENDING 'assign_slot' entries count as taken too -
+        otherwise two queued assignments that wait for the same tick would both
+        be written as ..._01.tprc (WP-ROBUST).
+        """
+        used = self.used_slots()
+        for other in queue_entries(self.config):
+            if (isinstance(other, dict) and other.get('id') != qid
+                    and other.get('action') == 'assign_slot' and other.get('slot')
+                    and other.get('state', 'pending') == 'pending'):
+                used.add(str(other['slot']))
+        num_pans = int(self.config.get('num_pans', 30))
+        for n in range(1, num_pans + 1):
+            if f'{n:02d}' not in used:
+                return f'{n:02d}'
+        return None
+
+    def _job_assign(self, e):
+        """Queue job: give a sample its slot and write {Sample}_{Slot}.tprc."""
+        uid = e['uid']
+        folder = Path(e.get('import_dir') or self.config.get('trios_import_dir', ''))
+        folder.mkdir(parents=True, exist_ok=True)
+        row = next((r for r in self.uploads if r.get('upload_id') == uid), None)
+        sample = str(e.get('sample') or (row or {}).get('sample') or '')
+        slot = e.get('slot')
+        if not slot:
+            # Take the number only once the .tprc is known to exist, and store
+            # it in the entry before the download so a retry keeps the number.
+            files = self.client.list_raw_files(uid) or []
+            rel = next((str(f.get('path', f.get('name', ''))) for f in files
+                        if str(f.get('path', f.get('name', ''))).lower().endswith('.tprc')),
+                       None)
+            if not rel:
+                raise RuntimeError('no .tprc in this upload')
+            slot = self.next_free_slot(e.get('id'))
+            if not slot:
+                raise RuntimeError('no free slot left')
+            e['slot'] = slot
+            e['sample'] = sample
+            save_config(self.config)
+        else:
+            files = self.client.list_raw_files(uid) or []
+            rel = next((str(f.get('path', f.get('name', ''))) for f in files
+                        if str(f.get('path', f.get('name', ''))).lower().endswith('.tprc')),
+                       None)
+            if not rel:
+                raise RuntimeError('no .tprc in this upload')
+        new_name = slot_filename(sample, slot, uid)
+        dest = folder / new_name
+        gas_line = self.gas_log_line(uid)
+        if gas_line:
+            self.log(gas_line, 'info')
+        if dest.exists() and self.slot_for(uid) == slot:
+            # Already written in an earlier run, only the assignment was lost.
+            self.file_owner[dest.name] = uid
+            return {'slot': slot, 'dest': str(dest)}
+        tmp = folder / f'.tmp_{Path(rel).name}'
+        try:
+            self.client.download_raw(uid, rel, str(tmp))
+            os.replace(tmp, dest)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        self.file_owner[dest.name] = uid
+        if self.slot_for(uid) != slot:
+            self.assign_slot(uid, slot)
+        self.log(f'Slot {slot}: {new_name} ready', 'ok')
+        return {'slot': slot, 'dest': str(dest)}
 
     def auto_download_tprcs(self, import_dir=None):
         """Load the .tprc of every waiting sample into the TPRC folder.
@@ -1000,6 +1392,9 @@ class Backend:
         Idempotent: eine vorhandene Datei mit gleichem Namen und gleicher
         Groesse wird nicht erneut geladen, die Log-Zeile erscheint einmal pro
         Datei. Rueckgabe: Anzahl der wirklich geladenen Dateien.
+
+        WP-ROBUST: jeder Download ist ein Queue-Eintrag und wird auf einem
+        spaeteren Tick erneut versucht, wenn NOMAD gerade nicht antwortet.
         """
         if not self.config.get('auto_download', True) or not self.client:
             return 0
@@ -1020,49 +1415,55 @@ class Backend:
             uid = row['upload_id']
             if not row.get('has_tprc'):
                 continue
-            try:
-                files = self.client.list_raw_files(uid) or []
-            except Exception as e:
-                self.log(f'Auto-download {uid[:8]}: {e}', 'warn')
-                continue
-            for f in files:
-                fname = (f.get('path', f.get('name', '')) if isinstance(f, dict) else str(f))
-                if not str(fname).lower().endswith('.tprc'):
-                    continue
-                size = int((f.get('size') or 0) if isinstance(f, dict) else 0)
-                dest = folder / self._auto_tprc_name(row, uid, folder, size)
-                if dest.exists() and (size <= 0 or dest.stat().st_size == size):
-                    # Schon da (z.B. App-Neustart nach dem Download).
-                    self.file_owner[dest.name] = uid
-                    continue
-                try:
-                    n = self.client.download_raw(uid, fname, str(dest))
-                except Exception as e:
-                    self.log(f'Auto-download {dest.name} failed: {e}', 'err')
-                    continue
-                self.file_owner[dest.name] = uid
-                self.log(f'auto-downloaded {dest.name}', 'ok')
-                saved += 1
+            e = queue_enqueue(self.config, 'download_tprc', uid, extra='auto',
+                              mode='auto', import_dir=str(folder))
+            if e.get('state', 'pending') != 'pending':
+                continue        # gave up earlier - the card carries the marker
+            kind, val = self._run_entry(e)
+            if kind == 'done' and isinstance(val, list):
+                saved += len(val)
         return saved
 
-    def _auto_tprc_name(self, row, uid, folder, size=0):
-        """Dateiname fuer den Auto-Download (Slot-Konvention wie slot_filename).
+    def _enqueue_upload(self, uid, filepath, fname, target):
+        """Persist an upload intent (+ the trigger that must follow it).
 
-        Ohne Slot: `<sample>.tprc`. Liegt unter dem Namen schon eine andere
-        Datei (anderer Inhalt), kommt die kurze Sample-ID dazu, damit zwei
-        gleichnamige Proben sich nicht gegenseitig ueberschreiben.
+        The trigger entry is written together with the upload and declares
+        ``after`` -> the upload entry, so a restart in the middle of an upload
+        notices the file is already in the upload and only triggers processing.
         """
-        sample = str(row.get('sample') or f'exp{uid[:8]}')
-        for ch in '\\/:*?"<>|':
-            sample = sample.replace(ch, '_')
-        slot = self.slot_for(uid)
-        if slot:
-            return slot_filename(sample, slot, uid)
-        name = f'{sample}.tprc'
-        dest = Path(folder) / name
-        if dest.exists() and size > 0 and dest.stat().st_size != size:
-            name = f'{sample}_{uid[:5]}.tprc'
-        return name
+        e = queue_enqueue(self.config, 'upload_result', uid, extra=target,
+                          src=str(filepath), fname=fname, target=target)
+        queue_enqueue(self.config, 'trigger_process', uid, extra='upload',
+                      after=e['id'])
+        return e
+
+    def _job_upload(self, e):
+        """Queue job: PUT one result file, then remember it was uploaded.
+
+        Idempotent on both levels: the persistent uploaded_results log and the
+        raw directory of the upload itself. Re-running a succeeded upload never
+        puts a second copy into NOMAD.
+        """
+        uid = e['uid']
+        fname = e.get('fname') or Path(e.get('src') or '').name
+        target = e.get('target') or fname
+        if self._already_uploaded(fname, target):
+            return {'uploaded': False, 'target': target, 'reason': 'already uploaded'}
+        src = Path(e.get('src') or '')
+        if not src.is_file():
+            raise RuntimeError(f'result file is gone: {src.name}')
+        if target in self._raw_names(uid):
+            # The PUT landed before the app died - do not send it twice.
+            if not self._already_uploaded(fname, target):
+                self._mark_uploaded(fname, target)
+            self.log(f'{target} already in {uid[:8]} - only triggering processing', 'ok')
+            return {'uploaded': False, 'target': target, 'reason': 'already in upload'}
+        self.client.upload_raw(uid, target, str(src))
+        self._mark_uploaded(fname, target)
+        self.log(f'Uploaded {target} → {uid[:8]}', 'ok')
+        if self.manual_status(uid) is None and self.config.get('auto_mark_measured', True):
+            self.set_status(uid, 'measured')
+        return {'uploaded': True, 'target': target}
 
     def upload_result(self, uid, filepath, versioned_name=None, trigger=True):
         """Upload a .tri/.xlsx/.json result into an upload + trigger processing.
@@ -1072,18 +1473,22 @@ class Backend:
         trigger: fire the async reprocess now (single-file callers). The
         watcher passes False and triggers ONCE per upload after its tick, so
         .json + .tri of one sample do not start two racing workflows.
+
+        WP-ROBUST: the upload (and, if trigger is set, the process trigger) is
+        queued before it is attempted; a failure raises AND stays queued.
         """
         fname = Path(filepath).name
-        if versioned_name:
-            fname = versioned_name
-        self.client.upload_raw(uid, fname, filepath)
-        self.log(f'Uploaded {fname} → {uid[:8]}', 'ok')
-        if self.manual_status(uid) is None and self.config.get('auto_mark_measured', True):
-            self.set_status(uid, 'measured')
+        target = versioned_name or fname
+        e = self._enqueue_upload(uid, filepath, fname, target)
+        kind, val = self._run_entry(e)
+        if kind != 'done':
+            if trigger:
+                self._trigger_process_async(uid, after_key=target)
+            raise RuntimeError(str(val))
         if trigger:
-            self._trigger_process_async(uid)
+            self._trigger_process_async(uid, after_key=target)
 
-    def _trigger_process_async(self, uid):
+    def _trigger_process_async(self, uid, after_key=None):
         """Trigger (re-)processing in a background thread, but only once the
         upload is idle.
 
@@ -1092,36 +1497,76 @@ class Backend:
         processed by another workflow'), which silently swallowed result
         processing in the watcher flow. Waiting here must NOT block the UI
         thread (watcher_tick runs on a ui.timer), hence the daemon thread.
+
+        WP-ROBUST: the trigger is a queued entry, not just a thread. If the app
+        dies before or during the trigger, the next start finds it and fires it.
         """
-        import threading
+        if not uid or not self.client:
+            return
+        qid = queue_id('trigger_process', uid, 'upload')
+        e = queue_entry(self.config, qid)
+        if e is None:
+            e = queue_enqueue(self.config, 'trigger_process', uid, extra='upload',
+                              after=queue_id('upload_result', uid, after_key))
+        elif e.get('state', 'pending') != 'pending':
+            return
+        else:
+            # An older trigger entry may point at an upload that already
+            # finished (or was dropped). Re-point it at THIS upload instead of
+            # returning early, otherwise one stale entry silently blocks every
+            # later result for the same sample.
+            prev = e.get('after')
+            if prev and queue_entry(self.config, prev) is None:
+                e['after'] = queue_id('upload_result', uid, after_key)
+                try:
+                    save_config(self.config)
+                except Exception:
+                    pass
+        after = e.get('after')
+        if after and queue_entry(self.config, after) is not None:
+            return          # the upload it belongs to has not landed yet
+        with self._trigger_lock:
+            t = self._trigger_threads.get(uid)
+            if t is not None and t.is_alive():
+                return
+            t = threading.Thread(target=self._trigger_worker, args=(uid,), daemon=True)
+            self._trigger_threads[uid] = t
+            t.start()
 
-        def _run():
+    def _trigger_worker(self, uid):
+        """Thread body: fire the queued trigger once, count a failure."""
+        try:
+            e = queue_entry(self.config, queue_id('trigger_process', uid, 'upload'))
+            if e is not None:
+                self._run_entry(e)
+        finally:
+            with self._trigger_lock:
+                self._trigger_threads.pop(uid, None)
+
+    def _job_trigger(self, e):
+        """Queue job: wait for idle, then POST the process action."""
+        uid = e['uid']
+        if self.trigger_grace:
+            # Give the PUT-triggered workflow time to register (it is queued
+            # asynchronously; an immediate idle check would see the stale
+            # SUCCESS and fire into the PUT workflow).
+            time.sleep(self.trigger_grace)
+        if not self.client.wait_until_idle(uid, timeout=self.trigger_idle_timeout):
+            raise RuntimeError(f'Processing wait timeout for {uid[:8]}')
+        for attempt in range(max(1, self.trigger_attempts)):
             try:
-                # Give the PUT-triggered workflow time to register (it is
-                # queued asynchronously; an immediate idle check would see
-                # the stale SUCCESS and fire into the PUT workflow).
-                import time as _time
-                _time.sleep(5)
-                if not self.client.wait_until_idle(uid, timeout=180):
-                    self.log(f'Processing wait timeout for {uid[:8]}', 'warn')
-                    return
-                for attempt in range(3):
-                    try:
-                        self.client.trigger_process(uid)
-                        self.log('Processing triggered', 'ok')
-                        return
-                    except NomadApiError as e:
-                        busy = 'currently being processed' in str(e).lower()
-                        if attempt == 2 or not busy:
-                            raise
-                        self.log(f'Processing busy, retry {attempt + 1}/3', 'warn')
-                        _time.sleep(6)
-            except NomadApiError as e:
-                self.log(f'Process trigger failed: {e}', 'warn')
-            except Exception as e:
-                self.log(f'Process trigger error: {e}', 'warn')
-
-        threading.Thread(target=_run, daemon=True).start()
+                self.client.trigger_process(uid)
+            except NomadApiError as ex:
+                busy = 'currently being processed' in str(ex).lower()
+                if not busy or attempt + 1 >= self.trigger_attempts:
+                    raise
+                self.log(f'Processing busy, retry {attempt + 1}/{self.trigger_attempts}', 'warn')
+                if self.trigger_retry_delay:
+                    time.sleep(self.trigger_retry_delay)
+                continue
+            self.log('Processing triggered', 'ok')
+            return True
+        raise RuntimeError('Process trigger failed')
 
     def _map_result_to_upload(self, fname, export_dir):
         """Map a result file (.json/.tri) to an upload_id.
@@ -1211,7 +1656,13 @@ class Backend:
             versioned target name.
           - A file already present in the target upload (checked against the
             upload's raw files) is skipped even if the log was cleared.
+
+        WP-ROBUST: the tick ends with process_queue(), so every action that
+        failed on an earlier pass (or before a restart) is retried here.
         """
+        # A new tick may give every pending entry one new attempt (the marker
+        # 'attempted in this tick' is per-tick state, not persisted).
+        self._queue_tick = datetime.now().isoformat(timespec='seconds')
         # DIT-207: zuerst die .tprc der wartenden Proben in den TPRC-Ordner
         # legen (Slot bleibt frei) - auch wenn der Results-Ordner noch fehlt.
         try:
@@ -1225,12 +1676,15 @@ class Backend:
                   set(f.name for f in export_dir.glob('*.xlsx')) | \
                   set(f.name for f in export_dir.glob('*.json'))
         self.last_scan = datetime.now().strftime('%H:%M:%S')
-        pending_triggers: set = set()
+        queued = set()          # uploads queued in this tick (trigger once each)
 
         for fname in sorted(current):
             fpath = export_dir / fname
+            # Version JSON names so re-measurements don't overwrite
+            vname = self._json_versioned_name(fname, export_dir) \
+                if str(fname).lower().endswith('.json') else fname
             # Skip files already uploaded (persistent log survives restart)
-            if self._already_uploaded(fname):
+            if self._already_uploaded(fname, vname):
                 continue
             if not self.config.get('auto_upload', True):
                 # remember we saw it so we don't warn every tick, but still
@@ -1246,30 +1700,34 @@ class Backend:
                         self._nomatch_warned = set()
                     self._nomatch_warned.add(fname)
                 continue
-            # Version JSON names so re-measurements don't overwrite
-            vname = self._json_versioned_name(fname, export_dir) \
-                if str(fname).lower().endswith('.json') else fname
             # Skip if the versioned target name is already in the target upload
             try:
-                existing = {f.get('path', f.get('name', ''))
-                            for f in (self.client.list_raw_files(uid) or [])}
-                if vname in existing:
+                if vname in self._raw_names(uid):
                     self._mark_uploaded(fname, vname)
                     continue
             except Exception:
                 pass
-            self.log(f'New result file: {fname}', 'ok')
-            try:
-                self.upload_result(uid, str(fpath), versioned_name=vname if vname != fname else None,
-                                   trigger=False)
-                self._mark_uploaded(fname, vname)
-                pending_triggers.add(uid)
-            except NomadApiError as e:
-                self.log(f'  Upload failed for {fname}: {e}', 'err')
+            qid = queue_id('upload_result', uid, vname)
+            known = queue_entry(self.config, qid)
+            if known is not None and known.get('state') == 'failed':
+                # Already gave up on this one - the card carries the marker,
+                # do not restart the whole budget on every tick.
+                continue
+            if known is None:
+                self.log(f'New result file: {fname}', 'ok')
+                self._enqueue_upload(uid, fpath, fname, vname)
+            queued.add(uid)
         # One reprocess per affected upload AFTER all files of this tick were
         # uploaded — per-file triggers raced each other (two workflows on the
         # same upload → NOMAD 'currently being processed' failure).
-        for uid in pending_triggers:
+        for uid in queued:
             self._trigger_process_async(uid)
+        # Retry everything that is still waiting (this tick's failures included).
+        try:
+            done, retrying, failed = self.process_queue()
+            if done or retrying or failed:
+                self.log(f'Queue: {done} done, {retrying} waiting, {failed} gave up', 'info')
+        except Exception as e:
+            self.log(f'Queue retry error: {e}', 'err')
         self._seen_files = current
 
