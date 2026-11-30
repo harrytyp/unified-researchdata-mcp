@@ -29,8 +29,11 @@ class FakeClient:
         if uid == 'BBB222':
             base['data']['sample']['sample_name'] = 'Probe B'
             base['data']['procedure_name'] = '5K_iso'
+            base['data']['comments'] = 'Bitte vorsichtig trocknen.'
+            base['data']['metallic'] = True
         if uid == 'CCC333':
             base['data']['sample']['sample_name'] = 'Probe C'
+            base['data']['ms_coupling'] = True
         # Real NOMAD entries carry an entry_id (verified against the server).
         return [{'entry_id': f'ENTRY-{uid}', 'entry_metadata': base}]
 

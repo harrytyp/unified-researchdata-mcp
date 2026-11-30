@@ -48,6 +48,7 @@ def build_detail(backend: Backend, container: ui.column, uid: str | None):
 
             # Metadata
             ui.label(_('metadata')).classes('font-bold text-sm tga-title')
+            request_flags(r)
             meta_rows(backend, r)
 
             # Temperature segments
@@ -79,6 +80,9 @@ def build_detail(backend: Backend, container: ui.column, uid: str | None):
             ui.label(_('files')).classes('font-bold text-sm tga-title')
             for fname in r.get('files') or []:
                 file_row(backend, uid, fname)
+
+            # Purge gas for this sample (default from Settings, overridable here)
+            gas_section(backend, uid)
 
             # Comments: what the requester wrote (read-only) and what the
             # operator writes here (stored locally, mirrored into the results
@@ -145,6 +149,64 @@ def nomad_entry_url(backend: Backend, uid: str) -> str | None:
     if entry_id:
         url += f'/entry/id/{entry_id}'
     return url
+
+
+def request_flags(r: dict):
+    """Warning lines for the two request-only exceptions.
+
+    Plain sentences, not icons only: the operator reads this panel to decide
+    what to prepare before starting the run, and "metallic" has a consequence
+    (crucible may have to be ordered) that a symbol cannot carry.
+    """
+    if r.get('metallic'):
+        with ui.row().classes('items-start gap-2 w-full tga-warn-metal'):
+            ui.icon('warning').classes('text-orange-8 text-base shrink-0')
+            ui.label(_('flag_metal_long')).classes('text-xs text-orange-9 flex-1')
+    if r.get('ms_coupling'):
+        with ui.row().classes('items-start gap-2 w-full tga-warn-ms'):
+            ui.icon('science').classes('text-deep-purple-6 text-base shrink-0')
+            ui.label(_('flag_ms_long')).classes('text-xs text-deep-purple-9 flex-1')
+
+
+def gas_section(backend: Backend, uid: str):
+    """Purge gas and flows for THIS sample (DIT-191/228).
+
+    The lab sets a default in Settings; a sample can need another atmosphere
+    (air instead of nitrogen) or another flow. Until now the value only existed
+    in the config with no way to change it per sample, which made the
+    per-sample override unreachable for the operator.
+    """
+    if not hasattr(backend, 'flows_for'):
+        return
+    ui.label(_('gas_title')).classes('font-bold text-sm tga-title')
+    current = backend.flows_for(uid)
+    profiles = list((backend.config.get('gas_profiles') or {}).keys()) or ['N2']
+    with ui.row().classes('items-center gap-2 w-full'):
+        gas_sel = ui.select(profiles, value=current.get('gas'), label=_('gas_label')) \
+            .classes('w-32')
+        flow_in = ui.number(_('flow_sample'), value=float(current.get('sample') or 0),
+                            min=0, max=1000, precision=1, step=10).classes('w-32')
+        bal_in = ui.number(_('flow_balance'), value=float(current.get('balance') or 0),
+                           min=0, max=1000, precision=1, step=10).classes('w-32')
+
+    def on_gas(e):
+        gas = str(e.value or '')
+        if not gas:
+            return
+        backend.set_gas(uid, gas)
+        prof = backend.flows_for(uid)
+        flow_in.value = float(prof.get('sample') or 0)
+        bal_in.value = float(prof.get('balance') or 0)
+        if on_status_changed:
+            on_status_changed()
+
+    def on_flow(_):
+        backend.set_flows(uid, sample=flow_in.value, balance=bal_in.value)
+
+    gas_sel.on_value_change(on_gas)
+    flow_in.on_value_change(on_flow)
+    bal_in.on_value_change(on_flow)
+    ui.label(_('gas_hint')).classes('text-xs text-grey-6 tga-sub')
 
 
 def meta_rows(backend: Backend, r: dict):

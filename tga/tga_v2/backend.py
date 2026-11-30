@@ -635,6 +635,13 @@ class Backend:
             'files': fnames,
             # Antragsteller-Kommentar aus dem Entry (read-only im Detail-Panel).
             'comments': str(ed.get('comments') or ''),
+            # The two flags the form sets and the operator has to act on: a
+            # metallic sample needs the alumina crucible (possibly ordered), a
+            # mass-spectrometer run needs the coupling prepared by hand. Both
+            # were only in the request mail and the entry text before, i.e.
+            # nowhere the operator actually looks while working.
+            'metallic': bool(ed.get('metallic')),
+            'ms_coupling': bool(ed.get('ms_coupling')),
         }
         if (has_tri or has_json) and self.manual_status(uid) is None \
                 and self.config.get('auto_mark_measured', True):

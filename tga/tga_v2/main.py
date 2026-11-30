@@ -149,6 +149,28 @@ STRINGS = {
                           'Zwischen zwei Messungen ausfuehren.'},
     'update_dev': {'en': 'Download works, installing only in the EXE',
                    'de': 'Download ok, Installation nur in der EXE'},
+    # ── Request flags (metallic / mass spec) ──
+    'flag_metal': {'en': 'Metallic sample - request only, alumina crucible',
+                   'de': 'Metallische Probe - nur auf Anfrage, Aluminium-Tiegel'},
+    'flag_metal_long': {'en': 'Metallic sample. Only accepted on request, and the '
+                              'alumina crucible may have to be ordered first.',
+                        'de': 'Metallische Probe. Nur auf Anfrage, und der '
+                              'Aluminium-Tiegel muss ggf. erst bestellt werden.'},
+    'flag_ms': {'en': 'Mass spectrometer coupled', 'de': 'Massenspektrometer gekoppelt'},
+    'flag_ms_long': {'en': 'Mass spectrometer coupled. Manual workflow: the coupling '
+                           'has to be prepared before the run.',
+                     'de': 'Massenspektrometer gekoppelt. Manueller Ablauf: die '
+                           'Kopplung muss vor dem Lauf vorbereitet werden.'},
+    # ── Purge gas per sample ──
+    'gas_title': {'en': 'Purge gas for this sample', 'de': 'Spuelgas fuer diese Probe'},
+    'gas_label': {'en': 'Gas', 'de': 'Gas'},
+    'flow_sample': {'en': 'Sample (mL/min)', 'de': 'Probe (mL/min)'},
+    'flow_balance': {'en': 'Balance (mL/min)', 'de': 'Waage (mL/min)'},
+    'gas_hint': {'en': 'Default comes from Settings. Changing the gas loads its flow '
+                       'profile; a flow you edit here stays for this sample only.',
+                 'de': 'Der Standard kommt aus den Einstellungen. Ein Gaswechsel laedt '
+                       'dessen Flussprofil; ein hier geaenderter Fluss gilt nur fuer '
+                       'diese Probe.'},
     'cancel': {'en': 'Cancel', 'de': 'Abbrechen'},
     # ── Comments (operator writes here, requester note is read-only) ──
     'comments_title': {'en': 'Comments', 'de': 'Kommentare'},

@@ -59,4 +59,19 @@ async def test_full_app_flow(user: User):
     await user.should_see('Save')       # unterer Bereich (nach dem Scrollen)
     print('4. SETTINGS TAB OK (alle Cards rendern — scroll_area aktiv)')
 
+    # 5. The two request-only exceptions have to be visible where the operator
+    #    works, not only in the request mail (DIT-193/194). FakeClient marks
+    #    Probe B as metallic and Probe C as MS-coupled.
+    user.find('Board').click()
+    await asyncio.sleep(0.8)
+    await user.should_see('Probe B')
+    await user.should_see('Probe C')
+    print('5. KARTEN OK')
+
+    # 6. The detail panel shows the requester's comment and the flags.
+    user.find('Probe B').click()
+    await asyncio.sleep(1.2)
+    await user.should_see('Bitte vorsichtig trocknen.')
+    print('6. ANTRAGSTELLER-KOMMENTAR SICHTBAR')
+
     print('\nALLE UI-TESTS BESTANDEN')

@@ -329,6 +329,15 @@ def make_card(backend: Backend, r: dict, parent=None):
                     .tooltip(_('details_tooltip'))
                 if slot:
                     ui.badge(f'#{slot}').props('color=deep-purple outline').classes('text-xs')
+                # The two request flags the operator must not miss. A small
+                # icon on the card, the full sentence in the detail panel and
+                # in the tooltip: the request mail is not open while working.
+                if r.get('metallic'):
+                    ui.icon('warning').classes('text-orange-7 text-base tga-flag-metal') \
+                        .tooltip(_('flag_metal'))
+                if r.get('ms_coupling'):
+                    ui.icon('science').classes('text-deep-purple-5 text-base tga-flag-ms') \
+                        .tooltip(_('flag_ms'))
                 # Selection toggle (separate click target on the card).
                 # Update the icon + border immediately (no full redraw — the
                 # board rebuild only happens on the next sync otherwise, which
