@@ -1,7 +1,7 @@
 """Kanban board: 4 status columns, cards, HTML5 drag & drop."""
 from nicegui import ui
 
-from backend import Backend, STATUSES, STATUS_LABELS
+from backend import Backend, STATUSES, STATUS_LABELS, external_slot_range
 from ui_common import (STATUS_COLORS,
                        selected, toggle_select, column_header, clear_selection,
                        sample_id, _)
@@ -234,7 +234,7 @@ def build_column_header(backend: Backend, status: str):
             ui.linear_progress(value=min(1.0, filled / max(1, total)), show_value=False) \
                 .classes('w-16 shrink-0').props('color=deep-purple')
             ui.label(f'{filled}/{total}').classes('text-xs text-grey-6 tga-sub shrink-0')\
-                .tooltip(_('slots_external_hint'))
+                .tooltip(f"{_('slots_external_hint')}: {external_slot_range(backend.config) or '-'}")
 
 
 def set_active_column(status: str):
@@ -259,7 +259,7 @@ def build_column_body(backend: Backend, status: str, col_body=None):
         if on_assign_slots:
             ui.button(_('assign_slots'), on_click=on_assign_slots) \
                 .props('flat dense no-caps').classes('text-xs self-start tga-sub px-1') \
-                .tooltip(_('slots_external_hint'))
+                .tooltip(f"{_('slots_external_hint')}: {external_slot_range(backend.config) or '-'}")
         # Queue first (assigned but no slot yet), then slotted cards sorted.
         queued = [r for r in backend.uploads
                   if backend.display_status(r['upload_id'], r['has_result']) == 'assigned'

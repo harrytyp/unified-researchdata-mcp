@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from nicegui import ui, run
 
-from backend import Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS, STATUSES, i18n, save_config
+from backend import (Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS,
+                     STATUSES, i18n, save_config, external_slot_range, external_slots)
 from nomad_client import NomadClient, NomadApiError
 import ui_board
 import ui_list
@@ -89,8 +90,13 @@ STRINGS = {
     # date, and the first five slots are the external ones.
     'slots_assigned': {'en': 'slots assigned (registration order)',
                        'de': 'Slots zugewiesen (nach Eingang)'},
-    'slots_external_hint': {'en': 'Slots 01-05 are kept for external analyses',
-                            'de': 'Slots 01-05 sind fuer externe Analysen reserviert'},
+    'slots_external_hint': {'en': 'The low slots are kept for external analyses',
+                            'de': 'Die niedrigen Plaetze sind fuer externe Analysen reserviert'},
+    'external_slots': {'en': 'Reserved for external analyses', 'de': 'Fuer externe Analysen reserviert'},
+    'external_slots_hint': {'en': 'How many of the low slots the lab keeps free for '
+                                  'external measurements. The board labels them.',
+                            'de': 'Wie viele der niedrigen Plaetze die Gruppe fuer externe '
+                                  'Messungen freihaelt. Das Board kennzeichnet sie.'},
     'up_tri': {'en': '⬆ Upload .tri', 'de': '⬆ .tri hochladen'},
     'no_tga': {'en': 'No TGA uploads yet — click Sync.', 'de': 'Noch keine TGA-Uploads — Sync klicken.'},
     'filter_ph': {'en': 'Filter (Sample, Procedure, Author)…', 'de': 'Filter (Sample, Procedure, Author)…'},
@@ -660,6 +666,13 @@ def build_settings():
                         .classes('w-40')
                     ui.label(_('pan_positions_hint')).classes('text-xs text-grey-6 tga-sub')
                 pan_in.on_value_change(lambda e: set_num_pans(e.value))
+                with ui.row().classes('items-center gap-3 w-full'):
+                    ext_in = ui.number(_('external_slots'),
+                                       value=external_slots(backend.config),
+                                       min=0, max=50, precision=0, step=1).classes('w-40')
+                    ui.label(_('external_slots_hint')).classes('text-xs text-grey-6 tga-sub')
+                ext_in.on_value_change(lambda e: save_setting(
+                    'external_slots', int(e.value or 0)))
                 gas_in = ui.select(['N2', 'Air'], value=cfg.get('gas_default', 'N2'),
                                    label=_('default_gas')).classes('w-40')
                 ui.label(_('default_gas_hint')).classes('text-xs text-grey-6 tga-sub')

@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     'auto_mark_measured': True,
     'slot_assignments': {},        # upload_id -> {'slot': '03', 'ts': iso}
     'num_pans': 30,                # Pan-Positionen auf dem Board (Settings -> Instrument)
+    'external_slots': 5,           # low slots the lab keeps for external analyses
     'measured_last_n': 25,         # wie viele gemessene Einträge die Measured-Spalte zeigt
     # Instrumenten-Defaults (Settings -> Instrument). Sie gelten für einen neuen
     # Sample-Auftrag; ein Pro-Sample-Override liegt in 'sample_gas'.
@@ -203,10 +204,48 @@ def patch_tprc_slot_guid(data, slot_label):
     return bytes(raw)
 
 
-# Slots 01-05 are the positions the lab keeps for external analyses. The
-# numbering continues beyond that (nothing is silently left out), but a sample
-# above 05 is one of the lab's own.
-EXTERNAL_SLOTS = 5
+# ─── Instrument setup ─────────────────────────────────────────
+#
+# How many pan positions the autosampler has is a property of the instrument,
+# not of the source: the same code runs on a machine with 30 positions and one
+# with 40. It lives in the config (Settings -> pan positions) so nothing has to
+# be edited here. The value below is only the fallback for a fresh install.
+
+EXTERNAL_SLOTS = 5          # fallback only; the lab sets this in Settings
+
+
+def num_pans(cfg=None) -> int:
+    """Number of pan positions, from the config with a sane floor."""
+    cfg = cfg if cfg is not None else {}
+    try:
+        value = int(cfg.get('num_pans') or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else 30
+
+
+def external_slots(cfg=None) -> int:
+    """How many of the low slots the lab keeps for external analyses.
+
+    The board labels these and the reservation message says "01-0N", so the
+    number has to come from the config instead of being written into a sentence:
+    a lab with three reserved positions must not read "01-05".
+    """
+    cfg = cfg if cfg is not None else {}
+    try:
+        value = int(cfg.get('external_slots'))
+    except (TypeError, ValueError):
+        value = EXTERNAL_SLOTS
+    return max(0, value)
+
+
+def external_slot_range(cfg=None) -> str:
+    """'01-05' for the reserved block, or '' when nothing is reserved."""
+    n = external_slots(cfg)
+    if n <= 0:
+        return ''
+    return '01' if n == 1 else f'01-{n:02d}'
+
 
 # ─── Durable work queue ───────────────────────────────────────
 #
@@ -1319,8 +1358,8 @@ class Backend:
                     and other.get('action') == 'assign_slot' and other.get('slot')
                     and other.get('state', 'pending') == 'pending'):
                 used.add(str(other['slot']))
-        num_pans = int(self.config.get('num_pans', 30))
-        for n in range(1, num_pans + 1):
+        pans = num_pans(self.config)
+        for n in range(1, pans + 1):
             if f'{n:02d}' not in used:
                 return f'{n:02d}'
         return None
