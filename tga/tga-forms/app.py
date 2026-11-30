@@ -928,7 +928,7 @@ def template_apply(tpl: dict, refresh_ui=None):
     ui.notify(f'Template "{tpl.get("name", "")}" applied', type='positive')
 
 
-def template_save_dialog(segments_now, default_name=''):
+def template_save_dialog(segments_now, default_name='', refresh_ui=None):
     """Dialog: store the current form as a named template."""
     user = current_user() or {}
     uid = template_user_id(user)
@@ -955,6 +955,11 @@ def template_save_dialog(segments_now, default_name=''):
                 ui.notify(f'Template "{name_in.value.strip()}" saved',
                           type='positive')
                 dialog.close()
+                # The gallery is a sibling element, not a child of this dialog:
+                # without the redraw the new template exists on disk but not on
+                # screen until the page is reloaded.
+                if refresh_ui:
+                    refresh_ui()
 
             ui.button('Save', icon='save', on_click=do_save).props('unelevated')
     dialog.open()
@@ -1068,7 +1073,8 @@ def build_template_gallery(user: dict | None, render_form=None):
                     ui.button('Save current as template', icon='add',
                               on_click=lambda: template_save_dialog(
                                   [dict(s) for s in get_segments()],
-                                  get_form().get('sample_name') or 'New template')) \
+                                  get_form().get('sample_name') or 'New template',
+                                  refresh_ui=redraw)) \
                         .props('flat dense no-caps').classes('tga-tpl-save')
                     ui.button('From my NOMAD requests', icon='cloud_download',
                               on_click=lambda: template_import_nomad(
