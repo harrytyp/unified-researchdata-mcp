@@ -315,6 +315,7 @@ print('Slots: Reihenfolge nach Eingangsdatum ok, externe Slots =', EXTERNAL_SLOT
 import tempfile as _tf
 import backend as B
 _tmpop = Path(_tf.mkdtemp(prefix='tga_op_'))
+_orig_cfg_file = B.CONFIG_FILE
 B.CONFIG_FILE = _tmpop / '.tga_nomad_config.json'
 bop = B.Backend(client=None)
 bop.config = {'trios_export_dir': str(_tmpop / 'Data')}
@@ -364,6 +365,10 @@ bnew.config['sample_status']['U1'] = {'status': 'pending'}
 assert bnew.display_status('U1', has_result=True) == 'pending', \
     'eine bewusste Entscheidung des Bedieners bleibt stehen'
 print('Status/Auto-measured, Dateiname mit Slot vorne ok')
+
+# Pfad zurueckstellen: test_ui.py startet die App im selben Prozess und muss
+# ihre eigene, leere Konfiguration sehen.
+B.CONFIG_FILE = _orig_cfg_file
 
 
 print('\nALLE ISSUE-FIX-TESTS BESTANDEN')

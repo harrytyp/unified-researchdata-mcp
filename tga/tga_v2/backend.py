@@ -14,7 +14,14 @@ from nomad_client import NomadApiError
 
 # ─── Config ────────────────────────────────────────────────────
 
-CONFIG_FILE = Path.home() / '.tga_nomad_config.json'
+import os as _os
+
+# The config lives in the user's home by default. TGA_CONFIG_DIR overrides it:
+# tests use it to stay hermetic, and an installation can point several app
+# instances at separate rosters (e.g. a demo next to the real instrument).
+CONFIG_FILE = (Path(_os.environ['TGA_CONFIG_DIR']) / '.tga_nomad_config.json'
+               if _os.environ.get('TGA_CONFIG_DIR')
+               else Path.home() / '.tga_nomad_config.json')
 DEFAULT_CONFIG = {
     'nomad_url': 'https://researchmcp.duckdns.org/nomad-oasis',
     'nomad_pat': '',

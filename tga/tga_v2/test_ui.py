@@ -8,6 +8,9 @@ from pathlib import Path
 _tmp = tempfile.mkdtemp()
 os.environ['HOME'] = _tmp
 os.environ['USERPROFILE'] = _tmp
+# backend.py pins the config path at import time, and test_backend.py may already
+# have written a roster there. A dedicated dir keeps this test hermetic either way.
+os.environ['TGA_CONFIG_DIR'] = _tmp
 os.environ['TGA_FAKE_CLIENT'] = '1'
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -23,14 +26,16 @@ async def test_full_app_flow(user: User):
     # 0. Operator gate (DIT-209): the app asks who is at the instrument before
     #    anything can be worked on. First start sets the roster up.
     await user.should_see('Who is at the instrument?')
-    # by accessible label, not by the word in the card ("Operator" also appears
-    # as the field's label text)
+    # The roster is empty on a fresh config, so the gate asks to create the first
+    # operator. Find the inputs by their accessible label, not by the word that
+    # also appears in the card text.
     from nicegui import ui as _ui
     user.find(_ui.input, content='Operator').type('Test Operator')
     user.find(_ui.input, content='PIN').type('1234')
     user.find(_ui.input, content='PIN again').type('1234')
     user.find('Start').click()
-    await asyncio.sleep(2.0)
+    await asyncio.sleep(2.5)
+    await user.should_not_see('Who is at the instrument?')
     print('0. OPERATOR GATE OK')
 
     # 1. Header + tabs render
