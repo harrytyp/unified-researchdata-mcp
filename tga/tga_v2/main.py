@@ -81,6 +81,9 @@ STRINGS = {
     'loading_samples': {'en': 'Loading samples…', 'de': 'Lade Proben…'},
     'selected': {'en': 'selected', 'de': 'ausgewählt'},
     'dl_tprc': {'en': '⬇ Load .tprc', 'de': '⬇ .tprc laden'},
+    'batch_tseq': {'en': 'Batch .tseq', 'de': 'Batch .tseq'},
+    'batch_done': {'en': 'Batch written: {name} ({n} procedures)',
+                   'de': 'Batch geschrieben: {name} ({n} Ablaeufe)'},
     'assign_slots': {'en': '◫ Assign slots', 'de': '◫ Slots zuweisen'},
     # The button numbers every waiting sample; the order is the registration
     # date, and the first five slots are the external ones.
@@ -360,6 +363,10 @@ def update_action_bar():
     refs['btn_slots'].set_enabled(bool(statuses & {'pending', 'received', 'assigned'}))
     # Upload .tri: only when tprc present and not yet measured
     refs['btn_tri'].set_enabled(all_tprc and bool(statuses - {'measured'}))
+    # Batch needs at least two samples: one sample is the normal single export
+    if 'btn_batch' in refs:
+        refs['btn_batch'].set_enabled(len(rows) > 1 and not any(
+            not backend.slot_for(r['upload_id']) for r in rows))
     # Clear slot: only when something in the selection actually holds one
     if 'btn_clear_slot' in refs:
         refs['btn_clear_slot'].set_enabled(
@@ -368,7 +375,7 @@ def update_action_bar():
 
 def set_actions_enabled(enabled: bool):
     """Disable/enable footer action buttons (prevents double-click races)."""
-    for key in ('btn_dl', 'btn_slots', 'btn_tri', 'btn_clear_slot'):
+    for key in ('btn_dl', 'btn_slots', 'btn_tri', 'btn_clear_slot', 'btn_batch'):
         if key in refs:
             refs[key].set_enabled(enabled)
 
@@ -382,6 +389,22 @@ async def action_download_tprc():
             except Exception as e:
                 ui.notify(f'Download {uid[:8]} fehlgeschlagen: {e}', type='negative')
         ui.notify(_('downloads_done'), type='positive')
+        redraw_all()
+    finally:
+        set_actions_enabled(True)
+
+
+async def action_export_batch():
+    """One .tseq for the selection - TRIOS imports it as a list of procedures."""
+    set_actions_enabled(False)
+    try:
+        result = await run.io_bound(backend.export_batch_tseq, list(selected))
+        if result.get('ok'):
+            ui.notify(_('batch_done').format(n=result['count'],
+                                             name=Path(result['file']).name),
+                      type='positive')
+        else:
+            ui.notify(result.get('reason') or 'Batch export failed', type='warning')
         redraw_all()
     finally:
         set_actions_enabled(True)
@@ -898,6 +921,10 @@ def index():
                 refs['btn_dl'] = ui.button(_('dl_tprc'), on_click=action_download_tprc)
                 refs['btn_slots'] = ui.button(_('assign_slots'), on_click=action_assign_slots)
                 refs['btn_tri'] = ui.button(_('up_tri'), on_click=action_upload_tri)
+                # Batch: one .tseq for the whole selection, for TRIOS's batch import.
+                refs['btn_batch'] = ui.button(
+                    _('batch_tseq'), icon='playlist_add',
+                    on_click=action_export_batch).props('outline')
                 # Bulk actions: move the whole selection to another status, or
                 # release the pan slots it holds. Both work on what is selected
                 # (Ctrl+A fills that selection with the visible column).
