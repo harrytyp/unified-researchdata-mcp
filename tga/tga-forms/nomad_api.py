@@ -356,6 +356,8 @@ def build_archive(form: Dict[str, Any]) -> Dict[str, Any]:
     sample: Dict[str, Any] = {}
     if form.get('sample_name'):
         sample['sample_name'] = form['sample_name']
+    # Kein Zwangswert und kein None: die Masse wird nur geschrieben, wenn sie
+    # wirklich vorliegt (die Form erfasst sie nicht mehr, der Operator wiegt).
     mass = to_canonical('mass', form.get('sample_mass'), mass_unit)
     if mass is not None:
         sample['sample_mass'] = mass
@@ -376,8 +378,11 @@ def build_archive(form: Dict[str, Any]) -> Dict[str, Any]:
     # No pan number: the crucible slot is assigned by the operators in the
     # order the requests arrive, and the instrument records the pan it actually
     # used, so a requester's number would only be a guess that contradicts both.
-    for key in ('crucible_type', 'gas_atmosphere', 'comments',
-                'requester_email'):
+    # Der Tiegel folgt aus der Probe und wird immer geschrieben: metallische
+    # Proben laufen in einem Aluminium-Tiegel (das Labor entscheidet, wenn der
+    # Antrag angenommen wird), alles andere im Platinum-Standard.
+    data['crucible_type'] = 'Alumina' if form.get('metallic') else 'Platinum'
+    for key in ('gas_atmosphere', 'comments', 'requester_email'):
         if form.get(key) not in (None, ''):
             data[key] = form[key]
     # Der Antragsteller entscheidet im Formular, ob er per Mail informiert

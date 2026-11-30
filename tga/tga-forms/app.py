@@ -80,20 +80,21 @@ AUTH_REFRESH_JS = '<script>' + AUTH_POLL_JS + '</script>'
 
 
 
-# The purge gas flows are part of the instrument setup the lab specifies: they
-# are the same for every measurement, and a wrong value would silently change
-# the atmosphere. The form therefore shows them as information instead of
-# offering input, and build_archive writes the lab's values.
-LAB_SAMPLE_FLOW = 20.0      # mL/min sample purge gas
-LAB_BALANCE_FLOW = 10.0     # mL/min balance purge gas
+# The purge gas flows are the lab's instrument setup. They are the same for
+# every measurement and a wrong value would silently change the atmosphere, so
+# the lab sets them and the form no longer offers them.
+# Lab standards: N2 sample 200 / balance 200 mL/min, air sample 80 / balance
+# 80 mL/min. 40 mL/min is the reserve / purge flow and is NOT written as a
+# standard. The numbers below are the request default (N2 line, 200/200); the
+# balance flow the instrument actually runs is set by the lab.
+LAB_SAMPLE_FLOW = 200.0     # mL/min sample purge gas
+LAB_BALANCE_FLOW = 80.0     # mL/min balance purge gas
 LAB_FLOW_UNIT = 'mL/min'
 
-# Crucibles the lab uses. No aluminium: those pans react with our samples and
-# would change the result, so the form does not offer them at all.
-CRUCIBLES = ['Alumina', 'Platinum']
-# The lab's sample rules. Only nitrogen and air are set up; every other
-# atmosphere needs a consultation, so the form does not offer them.
-GASES = ['N2', 'Air']
+# Crucibles: platinum is the lab standard. Metallic samples need an aluminium
+# crucible; whether one is available (or has to be ordered) is part of the
+# consultation, not of the form.
+CRUCIBLES = ['Platinum']
 
 # ── Sample rules (the "Sample requirements" panel shows these to the user) ──
 PAN_MAX_MM = 5            # the sample has to fit the pan: max 5 x 5 mm
@@ -117,9 +118,8 @@ LAB_ADDRESS = (
 # these quantities. The user enters the value in whichever of these they think
 # in; nomad_api.build_archive converts it into the schema's canonical unit, so
 # the NOMAD entry and the generated .tprc always carry canonical units.
-UNIT_MASS = ['mg']  # the field takes mg only - no unit switching for mass
 UNIT_TEMP = ['°C', 'K']
-UNIT_RATE = ['°C/min', 'K/min']
+UNIT_RATE = ['°C/min']  # heating rate is °C/min only - no switching offered
 UNIT_TIME = ['min', 's', 'h']
 UNIT_FLOW = ['mL/min', 'L/min']
 
@@ -144,17 +144,22 @@ def st() -> dict:
 
 def default_form() -> dict:
     return {
-        'sample_name': '', 'sample_mass': None,
-        'crucible_type': 'Alumina',
-        # The flows belong to the lab, so they are prefilled and not editable
-        # (see LAB_SAMPLE_FLOW). The crucible slot is assigned by the operators,
-        # not by the requester, so the form carries no pan number.
+        'sample_name': '',
+        # Platinum ist der Standard des Labors. Bei metallic schreibt
+        # build_archive 'Alumina' ins Archiv - das Labor entscheidet, wenn der
+        # Antrag angenommen wird.
+        'crucible_type': 'Platinum',
+        # The atmosphere and the flows belong to the lab, so they are prefilled
+        # and not editable (see LAB_SAMPLE_FLOW). The crucible slot is assigned
+        # by the operators, not by the requester, so the form carries no pan
+        # number - and no sample mass: the operator weighs the sample.
         'gas_atmosphere': 'N2',
         'gas_flow_rate': LAB_SAMPLE_FLOW, 'balance_flow_rate': LAB_BALANCE_FLOW,
         # procedure_name is left empty on purpose: it is suggested from the
         # segments (see update_method_suggestion) unless the user edits it.
         'procedure_name': '', 'last_suggestion': '', 'comments': '',
-        # units the user enters values in (converted to canonical on submit)
+        # units the user enters values in (converted to canonical on submit).
+        # The rate is fixed to °C/min - it is no longer switchable.
         'mass_unit': 'mg', 'temp_unit': '°C', 'rate_unit': '°C/min',
         'time_unit': 'min', 'flow_unit': LAB_FLOW_UNIT,
         # Sample rules: one statement that the sample fulfils them (what the
@@ -285,8 +290,9 @@ def set_field(idx: int, key: str, value):
 # dropdown is changed, values already entered are converted so the physical
 # value stays the same (same behaviour as NOMAD's own ELN form).
 unit_refs = {}
-# Widgets that the sample rules have to reach (crucible select, consultation
-# block, run-time label). Also per page build, like unit_refs.
+# Widgets that the sample rules have to reach (metallic and MS warning block,
+# consultation block, run-time label, required-checkbox). Per page build, like
+# unit_refs.
 rules_refs = {}
 
 
@@ -381,24 +387,6 @@ def on_sample_name_change(value):
     update_consult_box()
 
 
-def _mass_ok(value) -> bool:
-    """Field rule for the sample mass: 0..100 mg, not enforced by clamping.
-
-    Quasar's own max= would silently rewrite 150 to 100; the point is that the
-    field turns red and the request cannot be sent, so the value stays as typed.
-    """
-    if value in (None, ''):
-        return True
-    try:
-        return 0 <= float(value) <= MASS_MAX_MG
-    except (TypeError, ValueError):
-        return False
-
-
-def on_mass_change(value):
-    get_form()['sample_mass'] = value if value not in (None, '') else None
-
-
 def update_runtime_label():
     """Show the estimated run time - the >1 day rule depends on it."""
     label = rules_refs.get('runtime')
@@ -451,23 +439,60 @@ def update_consult_box():
                         on_change=lambda e: get_form().update(consulted=bool(e.value)))
 
 
+# ── Warnblocks for the two exceptions ───────────────────────────────────────
+def _warn_block(box, icon: str, title: str, lines):
+    """Draw one warning block, or clear it when the flag is off.
+
+    Not a gate: the request stays submittable once the consultation is
+    confirmed. The block only says what the requester is getting into.
+    """
+    if box is None:
+        return
+    box.clear()
+    if not lines:
+        return
+    with box:
+        with ui.element('div').classes('tga-consult'):
+            ui.icon(icon, color='#f59e0b').classes('text-3xl')
+            ui.label(title).classes('tga-rules-title')
+            for line in lines:
+                ui.label(line).classes('tga-rules-text')
+
+
+def update_metal_warning():
+    form = get_form()
+    _warn_block(rules_refs.get('metal_warn'), 'warning', 'Metallic sample', [
+        'Metallic samples need an aluminium crucible. The lab has to check that '
+        'one is available and may have to order it first.',
+        'They are only accepted after agreeing the measurement with the lab.',
+        f'Write to {CONTACTS} before submitting - the checkbox above the submit '
+        'button asks for that confirmation.',
+    ] if form.get('metallic') else [])
+
+
+def update_ms_warning():
+    form = get_form()
+    _warn_block(rules_refs.get('ms_warn'), 'science',
+                'Mass-spectrometer coupling', [
+                    'The coupling is a manual workflow: the lab has to prepare the '
+                    'instrument for it.',
+                    'It is only available after agreeing the measurement with the lab.',
+                    f'Write to {CONTACTS} before submitting - the checkbox above the '
+                    'submit button asks for that confirmation.',
+                ] if form.get('ms_coupling') else [])
+
+
 def on_metallic_change(value):
-    """Metallic samples must run in an alumina crucible - enforce, don't hint."""
+    """Metallic sample: request only. Warn, keep the consultation gate."""
     get_form()['metallic'] = bool(value)
-    sel = rules_refs.get('crucible')
-    if sel is not None:
-        if value:
-            get_form()['crucible_type'] = 'Alumina'
-            sel.value = 'Alumina'
-            sel.disable()
-        else:
-            sel.enable()
-        sel.update()
+    update_metal_warning()
     update_consult_box()
 
 
 def on_coupling_change(value):
+    """MS coupling: request only. Warn, keep the consultation gate."""
     get_form()['ms_coupling'] = bool(value)
+    update_ms_warning()
     update_consult_box()
 
 
@@ -539,19 +564,6 @@ def segment_card(idx: int):
 
 # ── Validation & submit ──────────────────────────────────────────────────────
 # ── Sample rules: what the form can check by itself ─────────────────────────
-def mass_in_mg() -> float | None:
-    """The entered sample mass in mg, whatever unit the user picked."""
-    form = get_form()
-    value = form.get('sample_mass')
-    if value in (None, ''):
-        return None
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
-    return value * 1000.0 if form.get('mass_unit') == 'g' else value
-
-
 def estimated_runtime_h() -> float | None:
     """Rough run time of the entered program, in hours.
 
@@ -623,6 +635,27 @@ def consultation_mailto() -> str:
             + '&body=' + urllib.parse.quote(body))
 
 
+def mark_ack_error(flag: bool = True):
+    """Paint the required rules checkbox red while it is missing.
+
+    ui.notify alone was easy to miss: the toast disappears after a few seconds
+    and the 'Submit' click then looks like it did nothing. The checkbox keeps
+    the error state until it is ticked.
+    """
+    box = rules_refs.get('ack')
+    if box is None:
+        return
+    try:
+        if flag:
+            box.props('error')
+        else:
+            box.props(remove='error')
+        box.update()
+    except Exception:
+        # the page may be torn down (reload) - the reload rebuilds it anyway
+        pass
+
+
 def validate() -> list:
     errs = []
     form = get_form()
@@ -633,18 +666,10 @@ def validate() -> list:
         errs.append('Please enter the email address the result should go to.')
     elif '@' not in email or '.' not in email.split('@')[-1]:
         errs.append('That does not look like an email address.')
-    # The mass limit is enforced by the field itself (it turns red and refuses
-    # the value) - this is the net for anything that bypasses the field.
-    mass = mass_in_mg()
-    if mass is None:
-        errs.append('Please enter the sample mass.')
-    elif mass > MASS_MAX_MG:
-        errs.append(f'Sample mass {mass:.0f} mg is above the {MASS_MAX_MG:.0f} mg limit '
-                    f'(aim for {MASS_OPT_MG:.0f} mg).')
+    # Keine Massenpruefung mehr: der Operator wiegt die Probe, das Geraet
+    # protokolliert sie. Der Tiegel folgt aus der Probe (build_archive).
     if not form.get('rules_ack'):
         errs.append('Please confirm that your sample fulfils the sample requirements.')
-    if form.get('metallic') and form.get('crucible_type') != 'Alumina':
-        errs.append('Metallic samples can only be measured in an alumina crucible.')
     reasons = consultation_reasons()
     if reasons and not form.get('consulted'):
         errs.append('This request needs a consultation first (' + '; '.join(reasons)
@@ -731,9 +756,13 @@ async def submit():
     from nicegui import run
     errs = validate()
     if errs:
+        # the required sample-rules checkbox has to be *visible* as the
+        # culprit, not just a toast that fades away
+        mark_ack_error(not bool(get_form().get('rules_ack')))
         for e in errs:
             ui.notify(e, type='negative')
         return
+    mark_ack_error(False)
     tok = await fresh_token()
     if not tok:
         ui.notify('Not logged in. Please sign in to NOMAD first.', type='negative')
@@ -749,9 +778,13 @@ async def submit():
     # and the operator only sees the NOMAD entry, not this form.
     notes = []
     if form.get('metallic'):
-        notes.append('metallic sample - alumina crucible')
+        notes.append('WARNING: metallic sample - request only, alumina crucible, '
+                      'confirm with the requester')
     if form.get('ms_coupling'):
-        notes.append('mass-spectrometer coupled measurement requested')
+        notes.append('WARNING: MS coupling requested - manual workflow, '
+                      'the lab has to prepare the coupling')
+    if form.get('rules_ack'):
+        notes.append('one sample = one measurement, confirmed')
     hours = estimated_runtime_h()
     if hours is not None and hours > RUNTIME_CONSULT_H:
         notes.append(f'estimated run time {hours:.1f} h')
@@ -825,6 +858,13 @@ async def submit():
                     if get_form().get('requester_email'):
                         ui.label(f'Contact address for this request: '
                                  f'{get_form()["requester_email"]}').classes('tga-hint')
+                    # Wer bei Fragen zustaendig ist, gehoert an dieselbe Stelle
+                    # wie der Sample-Code: dort schaut der Antragsteller hin.
+                    with ui.row().classes('items-center gap-2 tga-hint'):
+                        ui.label('Questions about this measurement:')
+                        ui.link('Pedro Braun', f'mailto:{PEDRO}').classes('tga-consult-link')
+                        ui.label('or')
+                        ui.link('Luca Reichert', f'mailto:{LUCA}').classes('tga-consult-link')
                     ui.button(
                         'Open this upload in NOMAD',
                         on_click=lambda: ui.navigate.to(
@@ -933,12 +973,17 @@ def index(request: Request):
                 for what, text in (
                     ('Size', f'max {PAN_MAX_MM} x {PAN_MAX_MM} mm - it has to fit the pan'),
                     ('Form', 'pieces or powder'),
-                    ('Mass', f'aim for {MASS_OPT_MG:.0f} mg'),
+                    ('Mass', f'we weigh it: aim for {MASS_OPT_MG:.0f} mg, at most '
+                             f'{MASS_MAX_MG:.0f} mg - no need to weigh it yourself'),
                     ('Liquid', 'only if not volatile'),
                     ('Metal', 'alumina crucible only'),
                     ('Acids/bases', 'cannot be measured'),
                     ('Waiting', 'samples run in sequence, so yours may sit on the pan for '
                                 'more than a day at room conditions'),
+                    ('One sample, one measurement', 'want to test the same material under '
+                                                     'several conditions? Hand in ONE sample '
+                                                     'per condition instead of one large '
+                                                     'sample with several measurements'),
                 ):
                     with ui.row().classes('tga-rules-row'):
                         ui.label(what).classes('tga-rules-what')
@@ -949,49 +994,32 @@ def index(request: Request):
                     ui.input(value=get_form()['sample_name'],
                              on_change=lambda e: on_sample_name_change(e.value)) \
                         .props('outlined dense').classes('w-full')
-                with ui.column().classes('gap-1 w-52'):
-                    ui.label(f'Sample mass (mg) *').classes('tga-label')
-                    # The 100 mg limit is not written down anywhere - the field
-                    # refuses to take it (red + message) and the submit button
-                    # would not get past validate() either.
-                    unit_refs['sample_mass'] = ui.number(
-                        value=get_form()['sample_mass'],
-                        precision=3,
-                        validation={f'Between 0 and {MASS_MAX_MG:.0f} mg': _mass_ok},
-                        on_change=lambda e: on_mass_change(e.value)) \
-                        .props('outlined dense').classes('w-full')
-            # Crucible is optional: the instrument records the crucible it
-            # actually used, so this is only the requester's preference.
-            with ui.expansion('Crucible (optional)', icon='science').classes('tga-adv w-full mt-1'):
-                ui.label('The crucible actually used is recorded by the instrument and '
-                         'is included in the result file (TRIOS JSON). It is not yet '
-                         'parsed into NOMAD. Use these fields only if you want to '
-                         'request a specific crucible.').classes('tga-adv-note')
-                with ui.row().classes('w-full gap-4 mt-1'):
-                    with ui.column().classes('gap-1 w-48'):
-                        ui.label('Crucible').classes('tga-label')
-                        rules_refs['crucible'] = ui.select(
-                            CRUCIBLES, value=get_form()['crucible_type'],
-                            on_change=lambda e: get_form().update(crucible_type=e.value)) \
-                            .props('outlined dense').classes('w-full')
-                    # The crucible number is not the requester's to choose: the
-                    # operators assign each sample to one of the lab's crucible
-                    # slots in the order the requests arrive (see the requests
-                    # page for the current assignment).
+            # Kein Massenfeld und keine Tiegelauswahl mehr: der Operator wiegt
+            # die Probe, das Geraet protokolliert die Masse, und der Tiegel
+            # folgt aus der Probe (Platinum, bei metallic Alumina).
 
             # Everything the software cannot check is stated once. If the sample
             # does not fulfil the requirements, the way to go is the consultation
             # above the submit button, not a submission.
             with ui.column().classes('gap-1 w-full mt-3'):
-                ui.checkbox('My sample fulfils the requirements above.',
-                            value=get_form()['rules_ack'],
-                            on_change=lambda e: get_form().update(rules_ack=bool(e.value)))
+                # Pflichtfeld: der Text steht mit Sternchen, die Checkbox wird bei
+                # fehlendem Haken sichtbar als Fehler markiert (siehe submit()).
+                rules_refs['ack'] = ui.checkbox(
+                    'My sample fulfils the requirements above, and one sample = one '
+                    'measurement (I hand in one sample per condition). *',
+                    value=get_form()['rules_ack'],
+                    on_change=lambda e: (get_form().update(rules_ack=bool(e.value)),
+                                         mark_ack_error(False))).props('dense')
+                ui.label('Required. Without this confirmation the request cannot be sent.') \
+                    .classes('tga-hint')
                 ui.label('If it does not, or you are unsure, clarify it with the lab by '
                          'email first - the form asks for that above the submit button.')\
                     .classes('tga-hint')
-                ui.checkbox('Metallic sample (alumina crucible).',
+                ui.checkbox('Metallic sample (only on request - the lab confirms it '
+                            'first).',
                             value=get_form()['metallic'],
                             on_change=lambda e: on_metallic_change(e.value))
+                rules_refs['metal_warn'] = ui.column().classes('w-full')
 
         # 2. Atmosphere
         with ui.element('div').classes('tga-panel'):
@@ -999,37 +1027,24 @@ def index(request: Request):
                 ui.icon('air', color=ACCENT).classes('tga-section-icon')
                 with ui.column().classes('gap-0'):
                     ui.label('2 · Atmosphere & gases').classes('tga-section-title')
-                    ui.label('Choose the purge gas. The purge gas flows are part of '
-                             'the instrument setup and are fixed by the lab.').classes('tga-section-sub')
-                    ui.label('Only nitrogen and air are set up - any other atmosphere '
-                             'needs a consultation first.').classes('tga-hint')
-            with ui.row().classes('w-full gap-4 mt-1'):
-                with ui.column().classes('gap-1 w-48'):
-                    ui.label('Purge gas').classes('tga-label')
-                    ui.select(GASES, value=get_form()['gas_atmosphere'],
-                              on_change=lambda e: (get_form().update(gas_atmosphere=e.value),
-                                                   update_method_suggestion())) \
-                        .props('outlined dense').classes('w-full')
-                # Flow rates are the lab's instrument setup, not the requester's
-                # choice (see LAB_SAMPLE_FLOW). Shown for information only, and
-                # written into the request by build_archive.
-                with ui.column().classes('gap-1'):
-                    ui.label('Purge gas flows (set by the lab)').classes('tga-label')
-                    ui.label(f'Sample {LAB_SAMPLE_FLOW:g} {LAB_FLOW_UNIT}  ·  '
-                             f'Balance {LAB_BALANCE_FLOW:g} {LAB_FLOW_UNIT}') \
-                        .classes('tga-adv-note')
-                    ui.label('Tell the lab by email if your measurement needs '
-                             'different flows.') \
-                        .classes('tga-hint')
+                    ui.label('The atmosphere is set by the lab, together with the purge '
+                             'gas flows. There is nothing to choose here.').classes('tga-section-sub')
+                    ui.label(f'Standard: nitrogen, {LAB_SAMPLE_FLOW:g} {LAB_FLOW_UNIT} sample '
+                             f'and 200 {LAB_FLOW_UNIT} balance gas. Air runs '
+                             f'{LAB_BALANCE_FLOW:g} / {LAB_BALANCE_FLOW:g} '
+                             f'{LAB_FLOW_UNIT}; 40 {LAB_FLOW_UNIT} is the reserve purge '
+                             'flow. Any other atmosphere or flow needs a consultation '
+                             f'with {CONTACTS} first.').classes('tga-hint')
 
             # MS coupling belongs to the gas path: it analyses the purge gas
-            # leaving the instrument. It is possible, but only after a
-            # consultation - which the block above the submit button collects.
+            # leaving the instrument. It is possible, but only on request and
+            # after a consultation - which the block above the submit button
+            # collects.
             with ui.column().classes('gap-1 w-full mt-2'):
-                ui.checkbox('Mass-spectrometer coupled measurement '
-                            '(measures the evolved gas).',
+                ui.checkbox('Mass-spectrometer coupling (on request only).',
                             value=get_form()['ms_coupling'],
-                            on_change=lambda e: on_coupling_change(e.value))
+                            on_change=lambda e: on_coupling_change(e.value)).props('dense')
+                rules_refs['ms_warn'] = ui.column().classes('w-full')
 
         # 3. Temperature program
         with ui.element('div').classes('tga-panel'):
@@ -1039,7 +1054,7 @@ def index(request: Request):
                     ui.label('3 · Temperature program').classes('tga-section-title')
                     ui.label('Segments run in the order shown. Add as many as you need: ramps '
                              'and holds; the gas flow steps are set by the lab. Pick the '
-                             'units you want to enter values in.').classes('tga-section-sub')
+                             'unit for the temperature and the hold time.').classes('tga-section-sub')
                     ui.label('A run longer than 1 day needs a consultation first '
                              '(the estimate below the segments shows where you are).') \
                         .classes('tga-hint')
@@ -1049,12 +1064,6 @@ def index(request: Request):
                     ui.select(UNIT_TEMP, value=get_form()['temp_unit'],
                               on_change=lambda e: change_unit(
                                   'temp', e.value, seg_keys=['end_temp'])) \
-                        .props('outlined dense').classes('w-full')
-                with ui.column().classes('gap-1 w-32'):
-                    ui.label('Rate').classes('tga-label')
-                    ui.select(UNIT_RATE, value=get_form()['rate_unit'],
-                              on_change=lambda e: change_unit(
-                                  'rate', e.value, seg_keys=['rate'])) \
                         .props('outlined dense').classes('w-full')
                 with ui.column().classes('gap-1 w-32'):
                     ui.label('Hold time').classes('tga-label')
@@ -1117,6 +1126,9 @@ def index(request: Request):
                 ui.textarea(value=get_form()['comments'],
                             on_change=lambda e: get_form().update(comments=e.value)) \
                     .props('outlined dense autogrow').classes('w-full')
+                ui.label('One sample = one measurement. If you want the same material '
+                         'measured under several conditions, hand in one sample per '
+                         'condition. *').classes('tga-hint')
 
         # Consultation gate - stays empty unless this request needs one
         # (metallic sample, MS coupling, run above a day). validate() requires
@@ -1133,6 +1145,8 @@ def index(request: Request):
 
         # initial state of the live rule hints
         update_runtime_label()
+        update_metal_warning()
+        update_ms_warning()
         update_consult_box()
         # the email sits in the login token; read it once the page exists
         ui.timer(0.6, prefill_session_fields, once=True)
