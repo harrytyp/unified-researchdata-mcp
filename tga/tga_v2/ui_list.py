@@ -11,7 +11,7 @@ from ui_common import STATUS_COLORS, selected, toggle_select, column_header, _
 on_open_detail = None
 on_selection_change = None
 
-_sort = ('created', True)  # (field, ascending)
+_sort = ('created', False)  # (field, ascending) - newest first by default
 
 
 def build_list(backend: Backend, container: ui.column):

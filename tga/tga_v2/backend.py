@@ -50,6 +50,8 @@ DEFAULT_CONFIG = {
     'debug_mode': False,           # True = demo data (FakeClient), no PAT needed
     'update_url': 'https://researchdata.e-conversion.de/tga-operator/latest.json',
     'update_on_start': True,       # check the release feed once per start
+    'operator_comments': {},       # upload_id -> [{'ts': iso, 'text': str}] (Operator, nicht
+                                  # der Antragsteller; lokal + Datei im Results-Ordner + NOMAD)
     'uploaded_results': {},        # export-filename -> {'target': '<uploaded-versioned-name>', 'ts': iso}
                                   # PERSISTENT log of what the watcher already uploaded — so a
                                   # restart (EXE started AFTER TRIOS finished) does NOT re-upload
@@ -285,6 +287,116 @@ class Backend:
             except Exception as e:
                 self.log(f'Could not clear slot: {e}', 'err')
 
+    def slot_owner(self, slot):
+        """upload_id holding this slot label, else None.
+
+        Das Zahlenfeld auf der Karte darf einen belegten Slot nicht still
+        ueberschreiben: der Handler fragt hier nach dem Besitzer und bricht mit
+        dem Sample-Namen ab.
+        """
+        for uid, a in (self.config.get('slot_assignments') or {}).items():
+            if isinstance(a, dict) and str(a.get('slot') or '') == str(slot):
+                return uid
+        return None
+
+    def sample_of(self, uid):
+        """Display name of a sample (for messages like 'slot taken by X')."""
+        for r in self.uploads:
+            if r.get('upload_id') == uid:
+                return r.get('sample') or uid[:8]
+        return (uid or '')[:8]
+
+    # ── Operator-Kommentare ────────────────────────────────────
+
+    def operator_comments(self, uid):
+        """Gespeicherte Operator-Kommentare eines Samples (aelteste zuerst)."""
+        entries = (self.config.get('operator_comments') or {}).get(uid) or []
+        return [e for e in entries if isinstance(e, dict) and e.get('text')]
+
+    def save_operator_comment(self, uid, text):
+        """Operator-Kommentar speichern: lokal, Datei im Results-Ordner, dann NOMAD.
+
+        Reihenfolge ist Absicht (DIT-199): die lokale Kopie und die Datei
+        entstehen IMMER, der NOMAD-Schreibvorgang ist best effort. Ein Fehler
+        dort darf den Kommentar nicht verlieren.
+
+        Rueckgabe: (gespeichert, nomad_ok) - der Aufrufer meldet den
+        NOMAD-Fehler als negative Notification, ohne die lokale Speicherung zu
+        verschweigen.
+        """
+        text = (text or '').strip()
+        if not uid or not text:
+            return False, False
+        ts = datetime.now().isoformat(timespec='seconds')
+        store = self.config.setdefault('operator_comments', {})
+        entries = store.get(uid)
+        if not isinstance(entries, list):
+            entries = store[uid] = []
+        entries.append({'ts': ts, 'text': text})
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save comment: {e}', 'err')
+        self.log(f'Comment {uid[:8]}: {text[:40]}', 'ok')
+        # 2. Spiegeldatei im Results-Ordner ({slot}_{sample}_comments.txt).
+        # Der Operator sucht den Kommentar dort, wo auch die Messergebnisse
+        # liegen - ein Tooltip oder der NOMAD-Entry hilft ihm am Messplatz nicht.
+        try:
+            row = next((r for r in self.uploads if r['upload_id'] == uid), None)
+            sample = str((row or {}).get('sample') or uid[:8])
+            for ch in '\\/:*?"<>|':
+                sample = sample.replace(ch, '_')
+            base = Path(self.config.get('trios_export_dir', '') or '.')
+            base.mkdir(parents=True, exist_ok=True)
+            cfile = base / f'{self.slot_for(uid) or "00"}_{sample}_comments.txt'
+            with open(cfile, 'a', encoding='utf-8') as f:
+                f.write(f'[{ts}] {text}\n')
+            self.log(f'Comment file {cfile.name}', 'ok')
+        except Exception as e:
+            self.log(f'Could not write comment file: {e}', 'err')
+        # 3. NOMAD-Entry (best effort).
+        nomad_ok = self._push_operator_comment(uid, text, ts)
+        return True, nomad_ok
+
+    def _push_operator_comment(self, uid, text, ts):
+        """Kommentar in den NOMAD-Entry schreiben (best effort, nie werfend).
+
+        NOMAD 1.4.2 hat zwei Schreibwege und nur einer davon traegt unsere
+        Felder: POST /entries/{id}/edit validiert jeden Pfad gegen
+        EntryArchive und lehnt ``data.operator_comments`` mit 400 ab (gemessen:
+        "Property ... is not defined in nomad.datamodel.datamodel.EntryArchive").
+        Der Weg, der funktioniert, ist das Archive-JSON selbst: herunterladen,
+        das Feld setzen, als neue Version des Mainfiles hochladen. Das ist
+        genau das, was die GUI beim Bearbeiten tut.
+
+        Rueckgabe: True, wenn der Eintrag danach den Kommentar traegt.
+        """
+        row = next((r for r in self.uploads if r['upload_id'] == uid), None)
+        entry_id = (row or {}).get('entry_id')
+        mainfile = (row or {}).get('mainfile')
+        if not entry_id or not mainfile:
+            self.log(f'Comment {uid[:8]}: no entry/mainfile - NOMAD not updated', 'warn')
+            return False
+        stamp = f'[{ts}] {text}'
+        client = self.client
+        for attr in ('append_operator_comment', 'edit_archive_json'):
+            if hasattr(client, attr):
+                try:
+                    ok = getattr(client, attr)(uid, mainfile, {
+                        'operator_comments': stamp,
+                        'operator_comments_updated': ts,
+                    })
+                    if ok:
+                        self.log(f'Comment {uid[:8]} -> NOMAD entry', 'ok')
+                        return True
+                except Exception as e:
+                    self.log(f'Comment {uid[:8]} -> NOMAD failed: {e}', 'err')
+        if row is not None:
+            prev = row.get('operator_comments') or ''
+            row['operator_comments'] = (prev + '\n' + stamp) if prev else stamp
+        self.log(f'Comment {uid[:8]}: local only, client cannot edit the archive', 'warn')
+        return False
+
     # ── Purge gas + flows (per sample) ─────────────────────────
 
     def _gas_profiles(self):
@@ -508,6 +620,12 @@ class Backend:
             'author': author_name(md0, up, self.author_cache),
             'segments': ed.get('temperature_segments') or [],
             'entry_id': entry_ids[0] if entry_ids else None,
+            # Mainfile of the first TGA entry (the archive JSON). The operator
+            # comment is written by re-uploading this file with the field set
+            # (see nomad_client.edit_archive_json); /entries/{id}/edit rejects
+            # our own quantities.
+            'mainfile': next((str(n) for n in entry_names
+                              if str(n).endswith('.archive.json')), None),
             'has_tprc': has_tprc,
             'has_tri': has_tri,
             'has_json': has_json,
@@ -515,6 +633,8 @@ class Backend:
             'entries': len(tga),
             'created': created,
             'files': fnames,
+            # Antragsteller-Kommentar aus dem Entry (read-only im Detail-Panel).
+            'comments': str(ed.get('comments') or ''),
         }
         if (has_tri or has_json) and self.manual_status(uid) is None \
                 and self.config.get('auto_mark_measured', True):
@@ -640,6 +760,82 @@ class Backend:
                 self.log(f'Slot assignment failed ({a.get("upload_id", "?")}): {e}', 'err')
                 failed.append(str(e))
         return ok, failed
+
+    def auto_download_tprcs(self, import_dir=None):
+        """Load the .tprc of every waiting sample into the TPRC folder.
+
+        DIT-207: `auto_download` war bisher tote Konfiguration. Die Datei landet
+        im TPRC-Ordner, damit TRIOS sie als Methode findet - der Slot bleibt
+        UNVERGEBEN, weil die Tiegel-Nummer eine bewusste Handlung des Operators
+        ist (bewusst KEIN auto_assign_slots). Der Name folgt der Konvention
+        `sample` bzw. `slot_filename`, letzteres sobald ein Slot vergeben ist.
+
+        Idempotent: eine vorhandene Datei mit gleichem Namen und gleicher
+        Groesse wird nicht erneut geladen, die Log-Zeile erscheint einmal pro
+        Datei. Rueckgabe: Anzahl der wirklich geladenen Dateien.
+        """
+        if not self.config.get('auto_download', True) or not self.client:
+            return 0
+        targets = [r for r in (self.uploads or [])
+                   if not r.get('has_result')
+                   and self.display_status(r['upload_id'], r.get('has_result'))
+                   in ('pending', 'received')]
+        if not targets:
+            return 0
+        folder = Path(import_dir or self.config.get('trios_import_dir', '') or '.')
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            self.log(f'Auto-download: TPRC folder unusable: {e}', 'err')
+            return 0
+        saved = 0
+        for row in targets:
+            uid = row['upload_id']
+            if not row.get('has_tprc'):
+                continue
+            try:
+                files = self.client.list_raw_files(uid) or []
+            except Exception as e:
+                self.log(f'Auto-download {uid[:8]}: {e}', 'warn')
+                continue
+            for f in files:
+                fname = (f.get('path', f.get('name', '')) if isinstance(f, dict) else str(f))
+                if not str(fname).lower().endswith('.tprc'):
+                    continue
+                size = int((f.get('size') or 0) if isinstance(f, dict) else 0)
+                dest = folder / self._auto_tprc_name(row, uid, folder, size)
+                if dest.exists() and (size <= 0 or dest.stat().st_size == size):
+                    # Schon da (z.B. App-Neustart nach dem Download).
+                    self.file_owner[dest.name] = uid
+                    continue
+                try:
+                    n = self.client.download_raw(uid, fname, str(dest))
+                except Exception as e:
+                    self.log(f'Auto-download {dest.name} failed: {e}', 'err')
+                    continue
+                self.file_owner[dest.name] = uid
+                self.log(f'auto-downloaded {dest.name}', 'ok')
+                saved += 1
+        return saved
+
+    def _auto_tprc_name(self, row, uid, folder, size=0):
+        """Dateiname fuer den Auto-Download (Slot-Konvention wie slot_filename).
+
+        Ohne Slot: `<sample>.tprc`. Liegt unter dem Namen schon eine andere
+        Datei (anderer Inhalt), kommt die kurze Sample-ID dazu, damit zwei
+        gleichnamige Proben sich nicht gegenseitig ueberschreiben.
+        """
+        sample = str(row.get('sample') or f'exp{uid[:8]}')
+        for ch in '\\/:*?"<>|':
+            sample = sample.replace(ch, '_')
+        slot = self.slot_for(uid)
+        if slot:
+            return slot_filename(sample, slot, uid)
+        name = f'{sample}.tprc'
+        dest = Path(folder) / name
+        if dest.exists() and size > 0 and dest.stat().st_size != size:
+            name = f'{sample}_{uid[:5]}.tprc'
+        return name
 
     def upload_result(self, uid, filepath, versioned_name=None, trigger=True):
         """Upload a .tri/.xlsx/.json result into an upload + trigger processing.
@@ -789,6 +985,12 @@ class Backend:
           - A file already present in the target upload (checked against the
             upload's raw files) is skipped even if the log was cleared.
         """
+        # DIT-207: zuerst die .tprc der wartenden Proben in den TPRC-Ordner
+        # legen (Slot bleibt frei) - auch wenn der Results-Ordner noch fehlt.
+        try:
+            self.auto_download_tprcs()
+        except Exception as e:
+            self.log(f'Auto-download error: {e}', 'err')
         export_dir = Path(self.config.get('trios_export_dir', ''))
         if not export_dir.exists():
             return

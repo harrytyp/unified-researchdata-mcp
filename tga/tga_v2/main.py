@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from nicegui import ui, run
 
-from backend import Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS, save_config
+from backend import Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS, STATUSES, i18n, save_config
 from nomad_client import NomadClient, NomadApiError
 import ui_board
 import ui_list
@@ -150,6 +150,67 @@ STRINGS = {
     'update_dev': {'en': 'Download works, installing only in the EXE',
                    'de': 'Download ok, Installation nur in der EXE'},
     'cancel': {'en': 'Cancel', 'de': 'Abbrechen'},
+    # ── Comments (operator writes here, requester note is read-only) ──
+    'comments_title': {'en': 'Comments', 'de': 'Kommentare'},
+    'comments_from_requester': {'en': 'From the requester', 'de': 'Vom Antragsteller'},
+    'comments_operator': {'en': 'Written by the operator', 'de': 'Vom Operator'},
+    'comments_none': {'en': 'No comment with the request.',
+                      'de': 'Kein Kommentar zum Antrag.'},
+    'comments_placeholder': {'en': 'Note for this sample (saved here, in the results '
+                                   'folder and in the NOMAD entry)',
+                             'de': 'Notiz zu dieser Probe (hier, im Ergebnis-Ordner und '
+                                   'im NOMAD-Eintrag)'},
+    'comments_save': {'en': 'Save comment', 'de': 'Kommentar speichern'},
+    'comments_saved': {'en': 'Comment saved', 'de': 'Kommentar gespeichert'},
+    'comments_nomad_failed': {'en': 'Comment saved locally and in the results folder, '
+                                    'but NOMAD did not accept it',
+                              'de': 'Kommentar lokal und im Ergebnis-Ordner gespeichert, '
+                                    'NOMAD hat ihn nicht angenommen'},
+    'comments_local_failed': {'en': 'Comment could not be saved',
+                              'de': 'Kommentar konnte nicht gespeichert werden'},
+    # ── Bulk actions (Ctrl+A, move, unassign) ──
+    'bulk_move': {'en': 'Move to', 'de': 'Verschieben nach'},
+    'bulk_clear_slot': {'en': 'Clear slot', 'de': 'Slot freigeben'},
+    'bulk_clear_slot_done': {'en': 'Slot cleared', 'de': 'Slot freigegeben'},
+    'bulk_select_all': {'en': 'Select all in this column', 'de': 'Alle in dieser Spalte'},
+    'bulk_no_result': {'en': 'No result uploaded yet - marking as measured anyway.',
+                       'de': 'Noch kein Ergebnis hochgeladen - trotzdem als gemessen '
+                             'markieren.'},
+    # ── Slot field on the card ──
+    'no_slot': {'en': 'no slot', 'de': 'kein Slot'},
+    'slot_field_tooltip': {'en': 'Set the pan slot for this sample (Enter to apply, '
+                                 'empty to release)',
+                           'de': 'Pan-Slot fuer diese Probe (Enter uebernimmt, leer gibt frei)'},
+    'slot_cleared': {'en': 'Slot released', 'de': 'Slot freigegeben'},
+    'slot_invalid': {'en': 'Enter a number from 1 to 100', 'de': 'Zahl von 1 bis 100'},
+    'slot_taken': {'en': 'Slot {slot} is taken by {owner}',
+                   'de': 'Slot {slot} gehoert {owner}'},
+    'to_slot_ok': {'en': 'assigned', 'de': 'zugeteilt'},
+    # ── Measured column ──
+    'measured_search': {'en': 'Search measured samples', 'de': 'Gemessene Proben suchen'},
+    'measured_showing': {'en': 'showing last {n} of {total}',
+                         'de': 'letzte {n} von {total}'},
+    'measured_matches': {'en': '{n} matches', 'de': '{n} Treffer'},
+    # Keys the board renders directly (kept flat so the same wording is used
+    # in the header line above the measured cards).
+    'showing_last': {'en': 'showing last', 'de': 'zeige letzte'},
+    'of': {'en': 'of', 'de': 'von'},
+    'matches': {'en': 'matches', 'de': 'Treffer'},
+    'measured_empty': {'en': 'No measured samples yet.',
+                       'de': 'Noch keine gemessenen Proben.'},
+    'sample_id_tooltip': {'en': 'Short sample id - write it on the sample you send in',
+                          'de': 'Kurze Sample-ID - auf die eingesandte Probe schreiben'},
+    # ── Folders (what goes in, what comes out) ──
+    'import_dir_hint': {'en': 'The app writes the generated .tprc files here. '
+                              'TRIOS loads them from this folder as methods.',
+                        'de': 'Die App legt die erzeugten .tprc hier ab. '
+                              'TRIOS laedt sie aus diesem Ordner als Methoden.'},
+    'export_dir_hint': {'en': 'TRIOS writes the measurement results here (.tri, '
+                              '.xlsx, .json). The app uploads them to NOMAD and '
+                              'marks the sample as measured.',
+                        'de': 'TRIOS schreibt die Messergebnisse hier hinein (.tri, '
+                              '.xlsx, .json). Die App laedt sie nach NOMAD und '
+                              'markiert die Probe als gemessen.'},
 }
 
 
@@ -277,10 +338,15 @@ def update_action_bar():
     refs['btn_slots'].set_enabled(bool(statuses & {'pending', 'received', 'assigned'}))
     # Upload .tri: only when tprc present and not yet measured
     refs['btn_tri'].set_enabled(all_tprc and bool(statuses - {'measured'}))
+    # Clear slot: only when something in the selection actually holds one
+    if 'btn_clear_slot' in refs:
+        refs['btn_clear_slot'].set_enabled(
+            any(backend.slot_for(r['upload_id']) for r in rows))
+
 
 def set_actions_enabled(enabled: bool):
     """Disable/enable footer action buttons (prevents double-click races)."""
-    for key in ('btn_dl', 'btn_slots', 'btn_tri'):
+    for key in ('btn_dl', 'btn_slots', 'btn_tri', 'btn_clear_slot'):
         if key in refs:
             refs[key].set_enabled(enabled)
 
@@ -358,6 +424,34 @@ async def action_upload_tri():
         redraw_all()
     finally:
         set_actions_enabled(True)
+
+
+def bulk_move(status: str):
+    """Move every selected sample to one status (bulk action, Ctrl+A friendly)."""
+    rows = [r for r in backend.uploads if r['upload_id'] in selected]
+    if not rows:
+        return
+    if status == 'measured':
+        missing = [r for r in rows if not r.get('has_result')]
+        if missing:
+            ui.notify(_('bulk_no_result'), type='warning')
+    for r in rows:
+        backend.set_status(r['upload_id'], status)
+    ui.notify(f'{len(rows)} → {i18n(backend.config, status)}', type='positive')
+    clear_selection()
+    redraw_all()
+
+
+def bulk_clear_slots():
+    """Release the pan slot of every selected sample."""
+    rows = [r for r in backend.uploads if r['upload_id'] in selected]
+    cleared = 0
+    for r in rows:
+        if backend.slot_for(r['upload_id']):
+            backend.clear_slot(r['upload_id'])
+            cleared += 1
+    ui.notify(f'{_("bulk_clear_slot_done")}: {cleared}', type='positive')
+    redraw_all()
 
 
 def pick_tri_file():
@@ -478,10 +572,19 @@ def build_settings():
                     ui.label(_(hint_key)).classes('text-xs text-grey-6 tga-sub')
             with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('trios_dirs')).classes('font-bold tga-title')
-                imp_in = ui.input(_('import_dir'),
-                                  value=cfg.get('trios_import_dir', '')).classes('w-full')
-                exp_in = ui.input(_('export_dir'),
-                                  value=cfg.get('trios_export_dir', '')).classes('w-full')
+                # Two folders, two different jobs. The names alone were not
+                # enough (DIT-202): the operator has to know which one TRIOS
+                # loads methods from and which one it writes results into.
+                with ui.row().classes('items-center gap-1 w-full'):
+                    imp_in = ui.input(_('import_dir'),
+                                      value=cfg.get('trios_import_dir', '')).classes('flex-1')
+                    ui.icon('info').classes('text-grey-6').tooltip(_('import_dir_hint'))
+                ui.label(_('import_dir_hint')).classes('text-xs text-grey-6 tga-sub')
+                with ui.row().classes('items-center gap-1 w-full'):
+                    exp_in = ui.input(_('export_dir'),
+                                      value=cfg.get('trios_export_dir', '')).classes('flex-1')
+                    ui.icon('info').classes('text-grey-6').tooltip(_('export_dir_hint'))
+                ui.label(_('export_dir_hint')).classes('text-xs text-grey-6 tga-sub')
                 ui.input(_('poll_interval'), value=str(cfg.get('poll_interval', 15))) \
                     .classes('w-40').on_value_change(
                         lambda e: save_setting('poll_interval', int(e.value or 15)))
@@ -773,14 +876,55 @@ def index():
                 refs['btn_dl'] = ui.button(_('dl_tprc'), on_click=action_download_tprc)
                 refs['btn_slots'] = ui.button(_('assign_slots'), on_click=action_assign_slots)
                 refs['btn_tri'] = ui.button(_('up_tri'), on_click=action_upload_tri)
+                # Bulk actions: move the whole selection to another status, or
+                # release the pan slots it holds. Both work on what is selected
+                # (Ctrl+A fills that selection with the visible column).
+                with ui.button(_('bulk_move'), icon='drive_file_move').props('outline'):
+                    with ui.menu():
+                        for st in STATUSES:
+                            ui.menu_item(i18n(backend.config, st),
+                                         lambda s=st: bulk_move(s))
+                refs['btn_clear_slot'] = ui.button(
+                    _('bulk_clear_slot'), icon='pan_tool_alt',
+                    on_click=bulk_clear_slots).props('outline')
             ui.button('', on_click=lambda: (clear_selection(), update_action_bar()))\
                 .props('icon=close flat round dense')
     refs['footer'] = footer
     footer.set_visibility(False)
 
+    # Keyboard: Ctrl+A selects every visible card of the active column, Esc
+    # clears the selection. ui.keyboard listens on the page, but a focused
+    # input must keep its own Ctrl+A (selecting text), so the handler checks
+    # the active element first.
+    def on_key(e):
+        if not e.action.keydown:
+            return
+        # A focused text field keeps its own Ctrl+A (selecting text there);
+        # check the active element before stealing the keystroke.
+        tag = ''
+        try:
+            tag = ui.run_javascript(
+                "(() => { const a=document.activeElement; if(!a) return ''; "
+                "const t=(a.tagName||'').toUpperCase(); "
+                "const ty=(a.type||'').toLowerCase(); "
+                "return (t==='TEXTAREA' || t==='INPUT') ? 'field' : 'page'; })()") or ''
+        except Exception:
+            tag = 'page'
+        if e.key == 'a' and (e.modifiers.ctrl or e.modifiers.meta):
+            if tag == 'field':
+                return
+            ui_board.select_visible(backend)
+            update_action_bar()
+        elif e.key == 'Escape':
+            clear_selection()
+            update_action_bar()
+
+    ui.keyboard(on_key=on_key)
+
     # Wire callbacks
     ui_board.on_open_detail = open_detail
     ui_board.on_selection_change = update_action_bar
+    ui_board.on_redraw = redraw_all
     ui_board.on_status_changed = redraw_all
     ui_board.on_assign_slots = action_assign_slots
     ui_list.on_open_detail = open_detail

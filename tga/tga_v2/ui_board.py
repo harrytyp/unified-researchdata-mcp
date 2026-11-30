@@ -3,7 +3,7 @@ from nicegui import ui
 
 from backend import Backend, STATUSES, STATUS_LABELS
 from ui_common import (STATUS_COLORS,
-                       NUM_SLOTS, selected, toggle_select, column_header,
+                       selected, toggle_select, column_header, clear_selection,
                        sample_id, _)
 
 # Callbacks set by main.py (avoid circular import)
@@ -11,7 +11,137 @@ on_open_detail = None       # fn(upload_id)
 on_selection_change = None  # fn() — selection changed (action bar update)
 on_status_changed = None    # fn()
 on_assign_slots = None      # fn() — hand out the crucible slots (see main.py)
+on_redraw = None            # fn() — full rebuild (slot field, keyboard shortcuts)
 
+# Suchtext der Measured-Spalte. Modul-Ebene (nicht im Widget-Zustand), damit
+# ein redraw_all() nach Refresh/Kommentar/Statuswechsel den Filter NICHT
+# wegwirft - sonst muesste der Operator nach jedem Sync neu suchen.
+_measured_filter = ''
+# Aktive Spalte: die Spalte, in der zuletzt ausgewaehlt wurde. Ctrl+A markiert
+# genau deren sichtbare Karten.
+_active_column = None
+
+
+# ── Reihenfolge / Spalteninhalt ───────────────────────────────
+
+def newest_first(rows):
+    """Absteigend nach upload_create_time (neueste oben).
+
+    NUR die Anzeige: die Slot-Vergabe bleibt `by_registration()` (aeltester
+    Antrag bekommt die kleinste Nummer), sonst wandern die Tiegel-Nummern.
+    """
+    return sorted(rows or [],
+                  key=lambda r: (str(r.get('upload_create_time') or ''),
+                                 str(r.get('upload_id') or '')),
+                  reverse=True)
+
+
+def column_rows(backend: Backend, status: str):
+    """Rows of one column in display order."""
+    rows = [r for r in backend.uploads
+            if backend.display_status(r['upload_id'], r['has_result']) == status]
+    if status == 'assigned':
+        return rows  # eigene Sortierung nach Slot, siehe build_column_body
+    return newest_first(rows)
+
+
+def measured_limit(backend: Backend) -> int:
+    """Wie viele gemessene Einträge die Spalte zeigt (Settings)."""
+    try:
+        n = int(backend.config.get('measured_last_n', 25))
+    except (TypeError, ValueError):
+        n = 25
+    return max(5, min(200, n))
+
+
+def measured_rows(backend: Backend):
+    """Die letzten N gemessenen Proben, neueste zuerst.
+
+    Erst sortieren, dann abschneiden: die Spalte zeigt die N neuesten, nicht
+    die neuesten von N zufaellig gegriffenen Eintraegen.
+    """
+    rows = newest_first([r for r in backend.uploads
+                         if backend.display_status(r['upload_id'], r['has_result'])
+                         == 'measured'])
+    return rows[:measured_limit(backend)]
+
+
+def matches_filter(backend: Backend, r: dict, needle: str) -> bool:
+    """Suche in Sample-Name, Slot und kurzer Sample-ID (live, case-insensitive)."""
+    needle = (needle or '').strip().lower()
+    if not needle:
+        return True
+    slot = backend.slot_for(r['upload_id']) or ''
+    hay = ' '.join((str(r.get('sample') or '').lower(),
+                    str(r.get('name') or '').lower(),
+                    slot.lower(), f'#{slot}'.lower(),
+                    sample_id(r['upload_id']).lower(),
+                    str(r['upload_id']).lower()))
+    return needle in hay
+
+
+def filter_measured(backend: Backend, rows, needle: str):
+    return [r for r in rows if matches_filter(backend, r, needle)]
+
+
+def visible_uids(backend: Backend, status: str):
+    """upload_ids currently SHOWN in one column (filter/search applied).
+
+    Ctrl+A und Bulk-Move wirken auf das, was der Operator sieht - nicht auf
+    alles, was die Config kennt.
+    """
+    if status == 'measured':
+        return [r['upload_id'] for r in filter_measured(
+            backend, measured_rows(backend), _measured_filter)]
+    if status == 'assigned':
+        rows = column_rows(backend, 'assigned')
+        queued = [r for r in rows if not backend.slot_for(r['upload_id'])]
+        slotted = [r for r in rows if backend.slot_for(r['upload_id'])]
+        slotted.sort(key=lambda r: int(backend.slot_for(r['upload_id']) or 0))
+        return [r['upload_id'] for r in queued + slotted]
+    return [r['upload_id'] for r in column_rows(backend, status)]
+
+
+def active_column(backend: Backend) -> str:
+    """Column the keyboard selection applies to (last touched, else first filled)."""
+    if _active_column in STATUSES:
+        return _active_column
+    for status in STATUSES:
+        if visible_uids(backend, status):
+            return status
+    return 'pending'
+
+
+def select_visible(backend: Backend):
+    """Ctrl+A: mark every visible card on the board.
+
+    All columns, not one: the usual job is "move these five samples at once",
+    and a selection that silently stops at the column border makes the operator
+    repeat the keystroke per column. Measured cards are limited to the last N
+    anyway, so the selection never runs away.
+    """
+    global _active_column
+    counted = 0
+    for status in STATUSES:
+        uids = visible_uids(backend, status)
+        if uids:
+            _active_column = status
+        for uid in uids:
+            selected.add(uid)
+            counted += 1
+    return counted
+
+
+def pan_count(backend: Backend) -> int:
+    """Anzahl der Pan-Positionen aus den Settings (Fallback NUM_SLOTS)."""
+    from ui_common import NUM_SLOTS
+    try:
+        return max(1, min(100, int(backend.config.get('num_pans', NUM_SLOTS))))
+    except (TypeError, ValueError):
+        return NUM_SLOTS
+
+
+# ── Board ─────────────────────────────────────────────────────
 
 def build_board(backend: Backend, container: ui.column):
     """Build the full board inside the given container (refreshable body)."""
@@ -31,9 +161,28 @@ def build_board(backend: Backend, container: ui.column):
                         'flex-1 min-w-0 rounded-xl bg-gray-100 tga-col '
                         'p-2 min-h-[300px]') as col_outer:
                     build_column_header(backend, status)
+                    if status == 'measured':
+                        # Search field + counter sit ABOVE the cards and stay
+                        # put while typing: only the cards are redrawn, the
+                        # whole board is not (otherwise the search field loses
+                        # focus on every keystroke).
+                        with ui.row().classes('items-center gap-2 w-full px-1'):
+                            search_in = ui.input(placeholder=_('measured_search')) \
+                                .props('dense outlined clearable icon=search') \
+                                .classes('w-full tga-measured-search')
+                        info_label = ui.label('').classes(
+                            'text-xs text-grey-6 tga-sub px-1 tga-measured-info')
                     with ui.scroll_area().classes('h-[calc(100vh-260px)] w-full'):
                         with ui.column().classes('gap-2 w-full') as col_body:
-                            build_column_body(backend, status, col_body)
+                            if status == 'measured':
+                                with ui.column().classes('gap-2 w-full') as cards_box:
+                                    render_measured(backend, cards_box, info_label,
+                                                    height_ref=(cards_box, info_label))
+                                search_in.on_value_change(
+                                    lambda e: set_measured_filter(
+                                        backend, e.value, cards_box, info_label))
+                            else:
+                                build_column_body(backend, status, col_body)
                     # Drop target on BOTH the column background AND the cards
                     # container: a human drop often lands on a card inside the
                     # column, not on the background — without this the drop
@@ -43,21 +192,54 @@ def build_board(backend: Backend, container: ui.column):
                     make_column_drop_target(backend, status, col_body)
 
 
+def set_measured_filter(backend: Backend, value, cards_box, info_label):
+    """Nur die gemessenen Karten neu zeichnen (Suchfeld behaelt den Fokus)."""
+    global _measured_filter
+    _measured_filter = (value or '')
+    render_measured(backend, cards_box, info_label)
+
+
+def render_measured(backend: Backend, cards_box, info_label, height_ref=None):
+    """Gemessene Karten: die letzten N, gefiltert, neueste oben."""
+    base = measured_rows(backend)                       # schon auf N begrenzt
+    shown = filter_measured(backend, base, _measured_filter)
+    total = len([r for r in backend.uploads
+                 if backend.display_status(r['upload_id'], r['has_result']) == 'measured'])
+    parts = [f'{_("showing_last")} {len(base)} {_("of")} {total}']
+    if _measured_filter.strip():
+        parts.append(f'{len(shown)} {_("matches")}')
+    info_label.set_text(' · '.join(parts))
+    cards_box.clear()
+    if not shown:
+        with cards_box:
+            ui.label(_('measured_empty')).classes('text-xs text-grey-6 tga-sub px-1')
+        return
+    with cards_box:
+        for r in shown:
+            make_card(backend, r, cards_box)
+
+
 def build_column_header(backend: Backend, status: str):
-    rows = [r for r in backend.uploads if backend.display_status(
-        r['upload_id'], r['has_result']) == status]
+    rows = column_rows(backend, status)
     color = STATUS_COLORS[status]
-    with ui.row().classes('items-center gap-2 px-1 w-full min-w-0'):
+    total = pan_count(backend)
+    with ui.row().classes('items-center gap-2 px-1 w-full min-w-0') \
+            .on('click', lambda s=status: set_active_column(s)):
         ui.badge(len(rows)).props(f'color={color}').classes('text-xs shrink-0')
         ui.label(column_header(backend.config, status)).classes(
             'font-bold text-sm flex-1 min-w-0 break-words tga-title')
         if status == 'assigned':
             filled = sum(1 for r in backend.uploads
                          if backend.slot_for(r['upload_id']))
-            ui.linear_progress(value=filled / NUM_SLOTS, show_value=False) \
+            ui.linear_progress(value=min(1.0, filled / max(1, total)), show_value=False) \
                 .classes('w-16 shrink-0').props('color=deep-purple')
-            ui.label(f'{filled}/{NUM_SLOTS}').classes('text-xs text-grey-6 tga-sub shrink-0')\
+            ui.label(f'{filled}/{total}').classes('text-xs text-grey-6 tga-sub shrink-0')\
                 .tooltip(_('slots_external_hint'))
+
+
+def set_active_column(status: str):
+    global _active_column
+    _active_column = status
 
 
 def build_column_body(backend: Backend, status: str, col_body=None):
@@ -86,6 +268,9 @@ def build_column_body(backend: Backend, status: str, col_body=None):
                    if backend.display_status(r['upload_id'], r['has_result']) == 'assigned'
                    and backend.slot_for(r['upload_id'])]
         slotted.sort(key=lambda r: int(backend.slot_for(r['upload_id']) or 0))
+        # The slot field re-sorts the cards, so the column always reads in pan
+        # order (01, 02, 03 ...), newest last only inside the queue.
+        queued = newest_first(queued)
         if queued:
             ui.label(_('queue_no_slot')).classes(
                 'text-xs text-grey-5 tga-sub px-1 w-full')
@@ -95,11 +280,12 @@ def build_column_body(backend: Backend, status: str, col_body=None):
             make_card(backend, r, ctx)
         return
 
-    rows = [r for r in backend.uploads if backend.display_status(
-        r['upload_id'], r['has_result']) == status]
-    for r in rows:
+    # Neue zuerst: der Operator will den frisch angekommenen Auftrag oben sehen.
+    for r in column_rows(backend, status):
         make_card(backend, r, ctx)
 
+
+# ── Karte ────────────────────────────────────────────────────
 
 def make_card(backend: Backend, r: dict, parent=None):
     """One sample card. Click → detail, drag → move between columns.
@@ -112,6 +298,7 @@ def make_card(backend: Backend, r: dict, parent=None):
     status = backend.display_status(uid, r['has_result'])
     color = STATUS_COLORS[status]
     is_sel = uid in selected
+    slot = backend.slot_for(uid)
 
     ctx = parent if parent is not None else ui
     with ctx:
@@ -120,7 +307,8 @@ def make_card(backend: Backend, r: dict, parent=None):
                 .classes('cursor-grab active:cursor-grabbing select-none w-full '
                          'rounded-lg bg-white tga-card border p-2 gap-1 flex flex-col '
                          'shadow-sm hover:shadow-md transition '
-                         + ('border-green-500 tga-selected' if is_sel else 'border-grey-3')) as card:
+                         'tga-card-uid-' + uid +
+                         (' border-green-500 tga-selected' if is_sel else ' border-grey-3')) as card:
             # dataTransfer carries the upload_id; the drop handler reads it.
             # NOTE: a custom js_handler MUST call emit() or the Python handler
             # is never invoked (NiceGUI contract).
@@ -137,9 +325,8 @@ def make_card(backend: Backend, r: dict, parent=None):
                 ui.label(r['sample'] or r['name']) \
                     .classes('font-bold text-sm break-words min-w-0 flex-1 '
                              'tga-title cursor-pointer') \
-                    .on('click', lambda s=uid: open_detail(s)) \
+                    .on('click', lambda s=uid: (set_active_column(status), open_detail(s))) \
                     .tooltip(_('details_tooltip'))
-                slot = backend.slot_for(uid)
                 if slot:
                     ui.badge(f'#{slot}').props('color=deep-purple outline').classes('text-xs')
                 # Selection toggle (separate click target on the card).
@@ -147,6 +334,7 @@ def make_card(backend: Backend, r: dict, parent=None):
                 # board rebuild only happens on the next sync otherwise, which
                 # made the checkmark feel seconds-late; verified with playwright).
                 def do_select():
+                    set_active_column(status)
                     toggle_select(uid)
                     now_sel = uid in selected
                     icon.set_name('check_circle' if now_sel else 'radio_button_unchecked')
@@ -170,6 +358,7 @@ def make_card(backend: Backend, r: dict, parent=None):
                 .tooltip(_('sample_id_tooltip'))
             ui.label(r['procedure'] or '—').classes(
                 'text-xs break-words w-full text-grey-6 tga-sub')
+            make_slot_field(backend, uid, slot)
             with ui.row().classes('items-center gap-2 w-full min-w-0 flex-wrap'):
                 ui.label(r['author']).classes(
                     'text-xs break-words min-w-0 text-grey-5 tga-sub')
@@ -178,6 +367,56 @@ def make_card(backend: Backend, r: dict, parent=None):
                         'text-xs text-grey-5 tga-sub').tooltip('Upload-Zeitpunkt')
                 ui.icon('download', color='green' if r['has_tprc'] else 'grey-4').classes('text-sm')
                 ui.icon('task_alt', color='green' if r['has_result'] else 'grey-4').classes('text-sm')
+
+
+def make_slot_field(backend: Backend, uid: str, slot: str | None):
+    """Kleines Zahlenfeld: Pan-Slot direkt setzen oder freigeben (DIT-205).
+
+    Umgeht den Drop-Handler komplett - der verlangt andere Proben und greift
+    deshalb nicht, wenn nur ein einziges Sample existiert. Belegte Slots werden
+    mit dem Namen des Besitzers abgelehnt, nie still ueberschrieben.
+    """
+    with ui.row().classes('items-center gap-1 w-full min-w-0'):
+        ui.label(f'#{slot}' if slot else _('no_slot')).classes(
+            'text-xs text-grey-6 tga-sub shrink-0 tga-slot-label')
+        num = ui.input(value=(slot or ''), placeholder='NN') \
+            .props('type=number dense outlined hide-bottom-space') \
+            .classes('w-16 tga-slot-input') \
+            .tooltip(_('slot_field_tooltip'))
+
+        def apply_slot():
+            raw = (num.value if isinstance(num.value, str) else str(num.value or '')).strip()
+            if not raw:
+                backend.clear_slot(uid)
+                ui.notify(_('slot_cleared'), type='info')
+                if on_redraw:
+                    on_redraw()
+                return
+            try:
+                n = int(float(raw))
+            except (TypeError, ValueError):
+                ui.notify(_('slot_invalid'), type='warning')
+                return
+            limit = pan_count(backend)
+            if n < 1 or n > limit:
+                ui.notify(_('slot_invalid').replace('NN', f'1-{limit}'), type='warning')
+                return
+            label = f'{n:02d}'
+            owner = backend.slot_owner(label)
+            if owner and owner != uid:
+                ui.notify(_('slot_taken').format(slot=label,
+                                                 owner=backend.sample_of(owner)),
+                          type='warning')
+                return
+            backend.assign_slot(uid, label)
+            ui.notify(f'#{label} {_("to_slot_ok")}', type='positive')
+            if on_redraw:
+                on_redraw()
+
+        # Nur beim Verlassen des Feldes oder mit Enter setzen: on_value_change
+        # feuert bei jedem Tastendruck, "12" wuerde erst Slot 01 vergeben.
+        num.on('blur', lambda e: apply_slot())
+        num.on('keydown.enter', lambda e: apply_slot())
 
 
 def open_detail(uid: str):
@@ -202,6 +441,7 @@ def make_column_drop_target(backend: Backend, status: str, col_body):
         if _t.time() - now < 1.0:
             return  # same drop already handled via bubbling
         _last[key] = _t.time()
+        set_active_column(status)
         handle_column_drop(backend, status, uid)
 
     col_body.on('dragover.prevent', lambda: None)
@@ -229,11 +469,9 @@ def handle_column_drop(backend: Backend, status: str, uid: str | None = None):
         if backend.slot_for(uid):
             ui.notify(f'{uid[:8]} {_("stays_slot")} {backend.slot_for(uid)}', type='info')
             return
-        used = {backend.slot_for(r['upload_id'])
-                for r in backend.uploads if backend.slot_for(r['upload_id'])}
-        for n in range(1, NUM_SLOTS + 1):
+        for n in range(1, pan_count(backend) + 1):
             label = f'{n:02d}'
-            if label not in used:
+            if not backend.slot_owner(label):
                 backend.assign_slot(uid, label)
                 ui.notify(f'{uid[:8]} → Slot {label} {_("to_slot_auto")}', type='positive')
                 break

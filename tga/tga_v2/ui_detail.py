@@ -80,6 +80,55 @@ def build_detail(backend: Backend, container: ui.column, uid: str | None):
             for fname in r.get('files') or []:
                 file_row(backend, uid, fname)
 
+            # Comments: what the requester wrote (read-only) and what the
+            # operator writes here (stored locally, mirrored into the results
+            # folder and pushed into the NOMAD entry).
+            comments_section(backend, uid, r)
+
+
+def comments_section(backend: Backend, uid: str, r: dict):
+    """Requester note (read-only) + operator comment box."""
+    ui.label(_('comments_title')).classes('font-bold text-sm tga-title')
+    request_note = (r.get('comments') or '').strip()
+    if request_note:
+        ui.label(_('comments_from_requester')).classes('text-xs text-grey-5 tga-sub')
+        ui.label(request_note).classes('text-sm whitespace-pre-wrap tga-title')
+    else:
+        ui.label(_('comments_none')).classes('text-xs text-grey-6 tga-sub')
+
+    existing = backend.operator_comments(uid) if hasattr(backend, 'operator_comments') else []
+    if existing:
+        ui.label(_('comments_operator')).classes('text-xs text-grey-5 tga-sub mt-2')
+        for entry in existing[-8:]:
+            with ui.row().classes('gap-2 w-full items-start'):
+                ui.label(str(entry.get('ts', ''))[:16]).classes(
+                    'text-xs text-grey-5 tga-code w-32 shrink-0')
+                ui.label(str(entry.get('text', ''))).classes(
+                    'text-sm whitespace-pre-wrap flex-1 tga-title')
+
+    box = ui.textarea(placeholder=_('comments_placeholder')) \
+        .props('outlined dense autogrow').classes('w-full mt-2')
+    save_btn = ui.button(_('comments_save')).props('outline dense icon=save')
+
+    def save():
+        text = (box.value or '').strip()
+        if not text:
+            return
+        saved, nomad_ok = backend.save_operator_comment(uid, text)
+        if not saved:
+            ui.notify(_('comments_local_failed'), type='negative')
+            return
+        box.value = ''
+        if nomad_ok:
+            ui.notify(_('comments_saved'), type='positive')
+        else:
+            # The local copy and the file are written; only NOMAD refused.
+            ui.notify(_('comments_nomad_failed'), type='warning')
+        if on_status_changed:
+            on_status_changed()
+
+    save_btn.on_click(save)
+
 
 def nomad_entry_url(backend: Backend, uid: str) -> str | None:
     """The NOMAD GUI URL for this upload's first TGA entry.
