@@ -1,4 +1,9 @@
-"""DataTagger MCP Proxy — FastAPI app with registration, auth, and MCP routing."""
+"""DataTagger MCP Proxy — FastAPI app with registration, auth, and MCP routing.
+
+Same shape as the eLabFTW proxy: rate-limited ``/register``, a per-request
+token that carries credentials plus a profile and a tool scope, an audit log,
+and a ``/status`` route. The scope rules themselves live in ``policy.py``.
+"""
 
 import os
 import json
@@ -8,7 +13,7 @@ from contextvars import ContextVar
 from typing import Optional
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -26,10 +31,16 @@ from datatagger_mcp.api import (
     transport_security_settings,
 )
 from .jwt_token import encode_token, decode_token
+from . import policy
 
 session_enabled_tools_var: ContextVar[Optional[list]] = ContextVar("session_enabled_tools", default=None)
+session_profile_var: ContextVar[Optional[str]] = ContextVar("session_profile", default=None)
 
 app = FastAPI()
+
+# Per-client-IP limits; 0 disables a limit.
+_register_limiter = policy.RateLimiter(int(os.environ.get("DT_REGISTER_RATE_LIMIT", "10")))
+_mcp_limiter = policy.RateLimiter(int(os.environ.get("DT_MCP_RATE_LIMIT", "600")))
 
 class URLPrefixFixMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -47,13 +58,15 @@ class URLPrefixFixMiddleware(BaseHTTPMiddleware):
 app.add_middleware(URLPrefixFixMiddleware)
 
 class MCPTokenMiddleware:
-    """Per-request authentication for the MCP endpoint.
+    """Per-request authentication, scope and rate limit for the MCP endpoint.
 
     The token arrives as ``?token=…`` (the registered personal URL) or as an
     ``Authorization: Bearer …`` header. An unreadable/expired token is refused
     with HTTP 401 before the MCP layer sees the request; a valid one is turned
-    into the library's context vars (API key + base URL) plus the token's tool
-    scope, which ``ToolScopeMiddleware`` enforces inside the server.
+    into the library's context vars (API key + base URL) plus the token's
+    profile and tool scope, which ``ToolScopeMiddleware`` enforces inside the
+    server. An ``X-Write-Scope`` header may narrow the token's profile for one
+    request, never widen it.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -64,29 +77,72 @@ class MCPTokenMiddleware:
             await self.app(scope, receive, send)
             return
 
+        caller = _client_ip(scope)
+        if not _mcp_limiter.allow(caller):
+            policy.audit("mcp_rate_limited", ip=caller)
+            await _refuse(send, 429, "Rate limit exceeded", -32002)
+            return
+
         token = _extract_token(scope)
         payload = decode_token(token) if token else None
         if token and not payload:
-            body = json.dumps({
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32001, "message": "Invalid or expired token"},
-            }).encode()
-            await send({
-                "type": "http.response.start",
-                "status": 401,
-                "headers": [(b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode())],
-            })
-            await send({"type": "http.response.body", "body": body})
+            policy.audit("mcp_invalid_token", token_prefix=token[:12])
+            await _refuse(send, 401, "Invalid or expired token", -32001)
             return
 
         if payload:
+            requested = _extract_header(scope, b"x-write-scope")
+            profile, narrowed = policy.narrow(payload.get("p"), requested)
+            tools = policy.effective_tools(profile, payload.get("t"))
             _lib_session_key_var.set(payload["k"])
             _lib_session_base_url_var.set(payload["u"])
-            session_enabled_tools_var.set(payload.get("t"))
+            session_profile_var.set(profile)
+            session_enabled_tools_var.set(tools)
+            policy.audit("mcp_request", profile=profile or "legacy",
+                         tools=len(tools), narrowed=narrowed)
+            if narrowed:
+                policy.audit("mcp_write_scope_narrowed",
+                             token_profile=payload.get("p"), request_scope=requested)
 
         await self.app(scope, receive, send)
+
+
+async def _refuse(send: Send, status: int, message: str, code: int) -> None:
+    """Answer without ever reaching the MCP layer."""
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": code, "message": message},
+    }).encode()
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [(b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode())],
+    })
+    await send({"type": "http.response.body", "body": body})
+
+
+def _client_ip(scope: Scope) -> str:
+    """The caller's address, also behind a reverse proxy.
+
+    Caddy sets X-Forwarded-For; without it every request shares one bucket,
+    because the direct peer is the proxy container.
+    """
+    for name, value in scope.get("headers", []):
+        if name.lower() == b"x-forwarded-for":
+            first = value.decode("latin-1").split(",")[0].strip()
+            if first:
+                return first
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+
+def _extract_header(scope: Scope, name: bytes) -> str:
+    for key, value in scope.get("headers", []):
+        if key.lower() == name:
+            return value.decode("latin-1").strip()
+    return ""
 
 
 def _extract_token(scope: Scope) -> str:
@@ -113,17 +169,20 @@ class ToolScopeMiddleware:
 
     Runs inside the MCP server (SDK v2 middleware chain), so it applies to both
     protocol eras: tools outside a token's scope disappear from ``tools/list``
-    and are refused on ``tools/call``.
+    and are refused on ``tools/call``. A request without a valid token gets an
+    empty list — no credentials, no tools.
     """
 
     async def __call__(self, ctx, call_next):
         enabled = session_enabled_tools_var.get()
         if enabled is None:
-            return await call_next(ctx)
+            enabled = []
 
         method = getattr(ctx, "method", "")
         params = getattr(ctx, "params", None) or {}
         if method == "tools/call" and params.get("name") not in enabled:
+            policy.audit("mcp_tool_blocked", tool=params.get("name"),
+                         profile=session_profile_var.get() or "none")
             raise MCPError(
                 code=-32601,
                 message=f"Tool {params.get('name')!r} is not enabled for this token",
@@ -211,20 +270,22 @@ def _dt_profile_form(base_url, api_key):
         ("list_metadata","List metadata","Browse the available metadata template mappings"),
     ]
     write_tools = [
-        ("create_project","Create project","Create a new top-level project"),
-        ("update_project","Update project","Modify an existing project's name or description"),
-        ("delete_project","Delete project","Permanently remove a project and all its contents"),
-        ("create_folder","Create folder","Create a new folder inside a project"),
-        ("update_folder","Update folder","Rename or update a folder"),
-        ("delete_folder","Delete folder","Remove a folder and its datasets"),
-        ("create_dataset","Create dataset","Create a new dataset entry inside a folder"),
-        ("delete_dataset","Delete dataset","Permanently remove a dataset"),
-        ("publish_dataset","Publish dataset","Finalize/commit a dataset (lock for editing)"),
-        ("restore_dataset_version","Restore version","Roll back a dataset to a previous historical version"),
-        ("compare_dataset_versions","Compare versions","View a diff between two dataset versions"),
-        ("upload_dataset_file","Upload file","Upload a raw file from your computer to a dataset"),
-        ("add_metadata_to_dataset","Add metadata","Attach structured metadata tags to a dataset"),
-        ("set_folder_permissions","Set permissions","Grant or revoke folder access for other users"),
+        (t, label, desc) for t, label, desc in [
+            ("create_project","Create project","Create a new top-level project"),
+            ("update_project","Update project","Modify an existing project's name or description"),
+            ("delete_project","Delete project","Permanently remove a project and all its contents"),
+            ("create_folder","Create folder","Create a new folder inside a project"),
+            ("update_folder","Update folder","Rename or update a folder"),
+            ("delete_folder","Delete folder","Remove a folder and its datasets"),
+            ("create_dataset","Create dataset","Create a new dataset entry inside a folder"),
+            ("delete_dataset","Delete dataset","Permanently remove a dataset"),
+            ("publish_dataset","Publish dataset","Finalize/commit a dataset (lock for editing)"),
+            ("restore_dataset_version","Restore version","Roll back a dataset to a previous historical version"),
+            ("compare_dataset_versions","Compare versions","View a diff between two dataset versions"),
+            ("upload_dataset_file","Upload file","Upload a raw file from your computer to a dataset"),
+            ("add_metadata_to_dataset","Add metadata","Attach structured metadata tags to a dataset"),
+            ("set_folder_permissions","Set permissions","Grant or revoke folder access for other users"),
+        ] if t not in policy.deny_tools()
     ]
 
     # Build tool HTML with toggle switches and descriptions
@@ -244,6 +305,15 @@ def _dt_profile_form(base_url, api_key):
 
 @app.api_route("/register", methods=["GET", "POST"])
 async def register_route(request: Request):
+    caller = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
+        request.client.host if request.client else "unknown")
+    if not _register_limiter.allow(caller):
+        policy.audit("register_rate_limited", ip=caller)
+        return HTMLResponse(
+            REG_CSS + "<div class=card><h2>Too many attempts</h2>"
+            "<p>Please wait a minute and try again.</p></div>",
+            status_code=429)
+
     if request.method == "GET":
         prefix = os.environ.get("URL_PREFIX", "/dt").rstrip("/") or "/dt"
         return HTMLResponse(f"""<!DOCTYPE html>
@@ -290,9 +360,17 @@ async def register_route(request: Request):
             return HTMLResponse(_dt_profile_form(base_url, api_key))
         try:
             # Step 2: already validated, generate token
-            selected_tools = form.getlist("tools")
-            enabled_tools = selected_tools if selected_tools and "all" not in selected_tools else None
-            token = encode_token(base_url, api_key, enabled_tools=enabled_tools)
+            profile = policy.normalise_profile(str(form.get("profile", "")) or None)
+            raw_selection = [t for t in form.getlist("tools") if t and t != "all"]
+            selection = raw_selection or None
+            tools = policy.effective_tools(profile, selection)
+            if not tools:
+                return HTMLResponse(
+                    REG_CSS + "<div class=card><h2>Nothing selected</h2>"
+                    "<p>Pick at least one tool for this profile.</p></div>",
+                    status_code=400)
+            token = encode_token(base_url, api_key, profile=profile, enabled_tools=tools)
+            policy.audit("register_token_issued", profile=profile, tools=len(tools))
         except RuntimeError as e:
             return HTMLResponse(REG_CSS + f"<div class=card><h2>Error</h2><p>{e}</p></div>", status_code=500)
         forwarded = request.headers.get("x-forwarded-proto", "https")
@@ -300,9 +378,10 @@ async def register_route(request: Request):
         prefix = os.environ.get("URL_PREFIX", "/dt").rstrip("/") or "/dt"
         personal = f"{forwarded}://{host}{prefix}/mcp?token={token}"
         register = f"{prefix}/register"
+        profile_label = {"r": "read-only", "h": "hybrid", "f": "full"}.get(profile, profile)
         buttons = '''<div style="display:flex;gap:10px;margin-top:18px;flex-direction:column">
   <div style="display:flex;gap:10px">
-    <button onclick="(function(e){var b=document.querySelector('.url-box');if(!b||!b.textContent)return;var u=b.textContent.trim();var t=u.split('token=')[1];if(!t)return;t=t.split(/[\s<&]/)[0];navigator.clipboard.writeText(t).then(function(){var btn=e.currentTarget||e;btn.innerHTML='\u2713 Copied';btn.style.borderColor='#22c55e';setTimeout(function(){btn.innerHTML='\U0001f4cb Copy Token';btn.style.borderColor=''},2500)}).catch(function(){prompt('Token:',t)})})(this)" type="button" title="Copy only the JWT token (without URL)" style="flex:1;padding:11px 16px;background:#1a2236;color:#e8edf5;border:1.5px solid #2a3f60;border-radius:10px;font-size:0.82rem;font-weight:600;cursor:copy;font-family:inherit;display:flex;align-items:center;gap:8px;justify-content:center;transition:all 0.15s ease;min-height:44px" onmousedown="this.style.transform='scale(0.97)'" onmouseup="this.style.transform=''" onmouseleave="this.style.transform=''">\U0001f4cb Copy Token</button>
+    <button onclick="(function(e){var b=document.querySelector('.url-box');if(!b||!b.textContent)return;var u=b.textContent.trim();var t=u.split('token=')[1];if(!t)return;t=t.split(/[\\s<&]/)[0];navigator.clipboard.writeText(t).then(function(){var btn=e.currentTarget||e;btn.innerHTML='\u2713 Copied';btn.style.borderColor='#22c55e';setTimeout(function(){btn.innerHTML='\U0001f4cb Copy Token';btn.style.borderColor=''},2500)}).catch(function(){prompt('Token:',t)})})(this)" type="button" title="Copy only the JWT token (without URL)" style="flex:1;padding:11px 16px;background:#1a2236;color:#e8edf5;border:1.5px solid #2a3f60;border-radius:10px;font-size:0.82rem;font-weight:600;cursor:copy;font-family:inherit;display:flex;align-items:center;gap:8px;justify-content:center;transition:all 0.15s ease;min-height:44px" onmousedown="this.style.transform='scale(0.97)'" onmouseup="this.style.transform=''" onmouseleave="this.style.transform=''">\U0001f4cb Copy Token</button>
     <button onclick="(function(e){var b=document.querySelector('.url-box');if(!b||!b.textContent)return;var u=b.textContent.trim();navigator.clipboard.writeText(u).then(function(){var btn=e.currentTarget||e;btn.innerHTML='\u2713 Copied';btn.style.background='#22c55e';setTimeout(function(){btn.innerHTML='\U0001f4c2 Copy URL';btn.style.background=''},2500)}).catch(function(){prompt('URL:',u)})})(this)" type="button" title="Copy the full MCP URL with token" style="flex:1;padding:11px 16px;background:#3b82f6;color:#fff;border:none;border-radius:10px;font-size:0.82rem;font-weight:600;cursor:copy;font-family:inherit;display:flex;align-items:center;gap:8px;justify-content:center;transition:all 0.15s ease;min-height:44px" onmousedown="this.style.transform='scale(0.97)'" onmouseup="this.style.transform=''" onmouseleave="this.style.transform=''">\U0001f4c2 Copy URL</button>
   </div>
   <p style="font-size:0.7rem;color:#5c6f8c;margin:4px 0 0;text-align:center">Click to copy &mdash; token only or full URL</p>
@@ -311,189 +390,30 @@ async def register_route(request: Request):
 <html lang="en"><head><meta charset="utf-8"><title>Registration Successful</title>{REG_CSS}</head><body>
 <div class="card"><h2>Registration Successful</h2>
 <p>Use the following URL in your MCP client:</p>
-<p style="font-size:0.78rem;color:#8898b4;margin-bottom:12px">Key type: <span style="display:inline-block;padding:2px 8px;background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.2);border-radius:4px;font-size:0.72rem;font-weight:600;color:#3b82f6">write</span></p>
+<p style="font-size:0.78rem;color:#8898b4;margin-bottom:12px">Profile: <span style="display:inline-block;padding:2px 8px;background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.2);border-radius:4px;font-size:0.72rem;font-weight:600;color:#3b82f6">{profile_label}</span> &middot; {len(tools)} tools</p>
 <div class="url-box">{personal}</div>
 <p class="note">Token expires in 30 days.</p>
 {buttons}
 <a href="{register}">&larr; Register another key</a>
 </div></body></html>""")
-    return HTMLResponse(f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>DataTagger MCP Registration</title>{REG_CSS}</head><body>
-<div class="card"><h2>DataTagger MCP Registration</h2>
-<p>Enter your API token to generate a personal MCP URL.</p>
-<form method="post">
-<label>API Token</label>
-<input type="password" name="api_key" placeholder="Paste your token here" required>
-<label>Data Tagger Base URL</label>
-<input type="text" name="base_url" value="https://datatagger.ub.tum.de">
-<div style="margin:20px 0">
-<h3 style="font-size:0.95rem;font-weight:600;margin:0 0 12px;color:#e8edf5">Select Tools</h3>
-<p style="font-size:0.78rem;color:#8898b4;margin-bottom:16px">Choose which MCP tools to enable. Toggle entire categories or individual tools.</p>
 
-<div style="margin-bottom:12px">
-<label style="display:flex;align-items:center;gap:6px;padding:8px 12px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.82rem;font-weight:600">
-<input type="checkbox" name="tools" value="all" checked style="accent-color:#3b82f6" onchange="toggleAllTools(this)">
-<span style="color:#e8edf5">All Tools</span>
-</label>
-</div>
-<div style="margin-bottom:16px">
-<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-<label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;font-weight:600;color:#8898b4;text-transform:uppercase;letter-spacing:0.05em">
-<input type="checkbox" id="cat_read_toggle" checked style="accent-color:#3b82f6" onchange="toggleCategory('cat_read', this)">
-Read (9)
-</label>
-</div>
-<div id="cat_read" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px">
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="search_datatagger" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Global search</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="list_projects" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">List projects</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="get_project" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Get project</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="list_folders" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">List folders</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="get_folder" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Get folder</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="list_datasets" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">List datasets</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="download_version_file" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Download file</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="get_folder_permissions" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Folder permissions</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="list_metadata" checked class="cat_read_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">List metadata</span>
-</label>
-</div>
-</div>
-<div style="margin-bottom:16px">
-<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-<label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;font-weight:600;color:#8898b4;text-transform:uppercase;letter-spacing:0.05em">
-<input type="checkbox" id="cat_write_toggle" checked style="accent-color:#3b82f6" onchange="toggleCategory('cat_write', this)">
-Write (14)
-</label>
-</div>
-<div id="cat_write" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px">
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="create_project" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Create project</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="update_project" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Update project</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="delete_project" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Delete project</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="create_folder" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Create folder</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="update_folder" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Update folder</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="delete_folder" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Delete folder</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="create_dataset" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Create dataset</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="delete_dataset" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Delete dataset</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="publish_dataset" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Publish dataset</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="restore_dataset_version" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Restore version</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="compare_dataset_versions" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Compare versions</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="upload_dataset_file" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Upload file</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="add_metadata_to_dataset" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Add metadata</span>
-</label>
-<label style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:#1a2236;border:1px solid #1f2b40;border-radius:6px;cursor:pointer;font-size:0.75rem">
-<input type="checkbox" name="tools" value="set_folder_permissions" checked class="cat_write_item" style="accent-color:#3b82f6">
-<span style="color:#e8edf5">Set permissions</span>
-</label>
-</div>
-</div>
-<script>
-function toggleAllTools(checkbox) {{
-  var allCheckboxes = document.querySelectorAll('input[name="tools"]');
-  allCheckboxes.forEach(function(cb) {{ cb.checked = checkbox.checked; }});
-  var catToggles = document.querySelectorAll('[id$="_toggle"]');
-  catToggles.forEach(function(ct) {{ ct.checked = checkbox.checked; }});
-}}
-function toggleCategory(catId, checkbox) {{
-  var items = document.querySelectorAll('.' + catId + '_item');
-  items.forEach(function(item) {{ item.checked = checkbox.checked; }});
-  updateAllToolsCheckbox();
-}}
-function updateAllToolsCheckbox() {{
-  var allCheckbox = document.querySelector('input[name="tools"][value="all"]');
-  var allItems = document.querySelectorAll('input[name="tools"]:not([value="all"])');
-  var allChecked = Array.from(allItems).every(function(cb) {{ return cb.checked; }});
-  allCheckbox.checked = allChecked;
-}}
-document.addEventListener('DOMContentLoaded', function() {{
-  var itemCheckboxes = document.querySelectorAll('input[name="tools"]:not([value="all"])');
-  itemCheckboxes.forEach(function(cb) {{
-    cb.addEventListener('change', function() {{
-      var classes = this.className.split(' ');
-      var catId = classes.find(function(c) {{ return c.endsWith('_item'); }});
-      if (catId) {{
-        catId = catId.replace('_item', '');
-        var catCheckbox = document.getElementById(catId + '_toggle');
-        var catItems = document.querySelectorAll('.' + catId + '_item');
-        var allCatChecked = Array.from(catItems).every(function(item) {{ return item.checked; }});
-        catCheckbox.checked = allCatChecked;
-      }}
-      updateAllToolsCheckbox();
-    }});
-  }});
-}});
-</script>
-</div>
-<script>
-function toggleAllTools(checkbox) {{
-  var tools = document.querySelectorAll('input[name="tools"]:not([value="all"])');
-  tools.forEach(function(t) {{ t.checked = checkbox.checked; }});
-}}
-</script>
-<button type="submit">Generate MCP URL</button>
-</form>
-</div></body></html>""")
+
+@app.get("/status")
+async def status() -> JSONResponse:
+    prefix = os.environ.get("URL_PREFIX", "/dt").rstrip("/") or "/dt"
+    return JSONResponse({
+        "service": "datatagger-mcp",
+        "mode": "hosted",
+        "protocol": "2026-07-28 (stateless) and older handshakes",
+        "mcp_endpoint": f"{prefix}/mcp",
+        "profiles": list(policy.PROFILES),
+        "denied_tools": sorted(policy.deny_tools()),
+        "audit_enabled": bool(os.environ.get("DT_AUDIT_LOG")),
+        "rate_limits": {
+            "register_per_minute": _register_limiter.limit,
+            "mcp_per_minute": _mcp_limiter.limit,
+        },
+    })
 
 
 # The MCP endpoint is served by the SDK's own Streamable-HTTP app: it speaks the

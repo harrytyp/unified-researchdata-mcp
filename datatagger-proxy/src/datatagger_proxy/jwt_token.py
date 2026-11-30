@@ -1,9 +1,14 @@
 """JWT-like token encode/decode using HMAC-SHA256 (no external libs needed).
 
 Token format: urlsafe_base64(json_payload).hex(HMAC-SHA256)
-Payload: {"u": <base64 base_url>, "k": <base64 api_key>, "exp": <unix_epoch_seconds>}
+Payload: {"u": <base64 base_url>, "k": <base64 api_key>, "p": <profile>,
+          "t": <optional tool list>, "exp": <unix_epoch_seconds>}
 The token is self-contained — no server-side storage required.
 Expiry: 30 days from registration.
+
+Tokens issued before the profile existed carry no "p" and stay read-only in the
+sense that their tool list is what they may call; the profile only ever narrows
+that list further (see policy.effective_tools).
 """
 
 import base64
@@ -27,7 +32,9 @@ def _get_jwt_secret() -> str:
     return secret
 
 
-def encode_token(base_url: str, api_key: str, secret: str | None = None, expiry_days: int | None = None, enabled_tools: list | None = None) -> str:
+def encode_token(base_url: str, api_key: str, secret: str | None = None,
+                 expiry_days: int | None = None, enabled_tools: list | None = None,
+                 profile: str = "r") -> str:
     """Create a self-contained HMAC-signed token with embedded credentials."""
     if secret is None:
         secret = _get_jwt_secret()
@@ -37,6 +44,7 @@ def encode_token(base_url: str, api_key: str, secret: str | None = None, expiry_
     payload = {
         "u": base64.urlsafe_b64encode(base_url.encode()).decode(),
         "k": base64.urlsafe_b64encode(api_key.encode()).decode(),
+        "p": profile,
         "exp": int(time.time()) + expiry_days * 86400,
     }
     if enabled_tools is not None:
@@ -59,8 +67,8 @@ def decode_token(token: str, secret: str | None = None) -> dict | None:
         expected_sig = hmac.new(secret.encode(), payload_b64.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected_sig):
             return None
-        padded = payload_b64 + "=" * (4 - len(payload_b64) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded))
+        pad = -len(payload_b64) % 4
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * pad))
         if time.time() > payload.get("exp", 0):
             return None
         payload["u"] = base64.urlsafe_b64decode(payload["u"]).decode()

@@ -15,6 +15,15 @@ services:
       - PYTHONUNBUFFERED=1
       - MCP_JWT_SECRET=${MCP_JWT_SECRET}
       - MCP_TOKEN_EXPIRY_DAYS=${MCP_TOKEN_EXPIRY_DAYS:-30}
+      # Rate limits per client IP and minute; 0 disables one.
+      - DT_REGISTER_RATE_LIMIT=${DT_REGISTER_RATE_LIMIT:-10}
+      - DT_MCP_RATE_LIMIT=${DT_MCP_RATE_LIMIT:-600}
+      # Comma-separated tools the hosted service never serves.
+      - DT_DENY_TOOLS=${DT_DENY_TOOLS:-delete_project}
+      # Empty disables the audit log.
+      - DT_AUDIT_LOG=${DT_AUDIT_LOG:-/app/logs/audit.jsonl}
+    volumes:
+      - ./logs/datatagger:/app/logs
     mem_limit: 256m
 
   # ── NOMAD MCP (read-only, registration + deployment default PAT) ─────────
