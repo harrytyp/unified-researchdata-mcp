@@ -18,8 +18,11 @@ CONFIG_FILE = Path.home() / '.tga_nomad_config.json'
 DEFAULT_CONFIG = {
     'nomad_url': 'https://researchmcp.duckdns.org/nomad-oasis',
     'nomad_pat': '',
-    'trios_import_dir': str(Path.home() / 'TRIOS' / 'Methods'),
-    'trios_export_dir': str(Path.home() / 'TRIOS' / 'Data'),
+    # Folder naming for the operator (no key rename - saves a migration):
+    # trios_import_dir = 'TPRC folder' (the .tprc methods TRIOS writes),
+    # trios_export_dir = 'Results folder' (the .tri/.xlsx/.json results).
+    'trios_import_dir': str(Path.home() / 'TRIOS' / 'Methods'),   # TPRC folder
+    'trios_export_dir': str(Path.home() / 'TRIOS' / 'Data'),      # Results folder
     'auto_download': True,
     'auto_upload': True,
     'poll_interval': 15,
@@ -27,6 +30,21 @@ DEFAULT_CONFIG = {
     'sample_status': {},           # upload_id -> {'status': ..., 'ts': iso}
     'auto_mark_measured': True,
     'slot_assignments': {},        # upload_id -> {'slot': '03', 'ts': iso}
+    'num_pans': 30,                # Pan-Positionen auf dem Board (Settings -> Instrument)
+    'measured_last_n': 25,         # wie viele gemessene Einträge die Measured-Spalte zeigt
+    # Instrumenten-Defaults (Settings -> Instrument). Sie gelten für einen neuen
+    # Sample-Auftrag; ein Pro-Sample-Override liegt in 'sample_gas'.
+    'gas_default': 'N2',           # 'N2' oder 'Air'
+    'sample_flow': 200.0,          # mL/min, Settings-Feld = Spiegel von
+                                   # gas_profiles[gas_default]['sample']
+    'balance_flow': 80.0,          # mL/min, Spiegel von gas_profiles[...]['balance']
+    'reserve_flow': 40.0,          # mL/min, gilt für beide Gase
+    'flow_unit': 'mL/min',
+    'gas_profiles': {              # je Gas: Sample-/Balance-Fluss als Default
+        'N2': {'sample': 200.0, 'balance': 200.0},
+        'Air': {'sample': 80.0, 'balance': 80.0},
+    },
+    'sample_gas': {},              # upload_id -> {'gas','sample','balance','ts'}
     'dark_mode': False,
     'language': 'en',              # 'en' (default) or 'de'
     'debug_mode': False,           # True = demo data (FakeClient), no PAT needed
@@ -267,6 +285,151 @@ class Backend:
             except Exception as e:
                 self.log(f'Could not clear slot: {e}', 'err')
 
+    # ── Purge gas + flows (per sample) ─────────────────────────
+
+    def _gas_profiles(self):
+        """Gas-Profile aus den Settings (Defaults aus DEFAULT_CONFIG)."""
+        prof = self.config.get('gas_profiles') or {}
+        if not isinstance(prof, dict) or not prof:
+            prof = dict(DEFAULT_CONFIG['gas_profiles'])
+        return prof
+
+    def default_gas(self):
+        gas = str(self.config.get('gas_default') or DEFAULT_CONFIG['gas_default'])
+        return gas if gas in self._gas_profiles() else DEFAULT_CONFIG['gas_default']
+
+    def default_flows(self, gas=None):
+        """Sample-/Balance-Fluss des Gas-Profils aus den Settings.
+
+        Die Profile (gas_profiles) sind die eine Quelle: die Settings-Felder
+        sample_flow / balance_flow spiegeln nur das Profil des aktuellen
+        Default-Gases (save_flows in der UI schreibt beide).
+        """
+        gas = str(gas or self.default_gas())
+        entry = self._gas_profiles().get(gas) or {}
+        return {'gas': gas,
+                'sample': float(entry.get('sample', 200.0)),
+                'balance': float(entry.get('balance', 80.0)),
+                'reserve': float(self.config.get('reserve_flow', 40.0)),
+                'unit': str(self.config.get('flow_unit', 'mL/min'))}
+
+    def gas_for(self, uid):
+        """Purge-Gas eines Samples; ohne Override das Gas aus den Settings."""
+        e = (self.config.get('sample_gas') or {}).get(uid)
+        if isinstance(e, dict) and e.get('gas'):
+            return str(e['gas'])
+        return self.default_gas()
+
+    def flows_for(self, uid):
+        """{'gas','sample','balance','reserve','unit'} für ein Sample.
+
+        Ohne Override liefert das Profil aus den Settings (Gas gas_default),
+        mit Override den gespeicherten Satz.
+        """
+        e = (self.config.get('sample_gas') or {}).get(uid)
+        if isinstance(e, dict) and e:
+            base = self.default_flows(e.get('gas'))
+            return {'gas': str(e.get('gas') or base['gas']),
+                    'sample': float(e.get('sample', base['sample'])),
+                    'balance': float(e.get('balance', base['balance'])),
+                    'reserve': float(e.get('reserve', base['reserve'])),
+                    'unit': str(e.get('unit') or base['unit'])}
+        return self.default_flows()
+
+    def set_gas(self, uid, gas):
+        """Purge-Gas pro Sample setzen (Gaswechsel setzt die Profil-Flüsse,
+        ein bereits gespeicherter Fluss bleibt sonst erhalten)."""
+        if not uid or not gas:
+            return
+        gas = str(gas)
+        if gas not in self._gas_profiles():
+            self.log(f'Unknown purge gas {gas} - keeping {self.default_gas()}', 'warn')
+            return
+        flows = self.default_flows(gas)
+        profiles = self._gas_profiles()
+        prof = profiles.get(gas) or {}
+        entries = self.config.setdefault('sample_gas', {})
+        prev = entries.get(uid) if isinstance(entries.get(uid), dict) else {}
+        # Gaswechsel: das Profil des NEUEN Gases gilt. Ein manuell geänderter
+        # Fluss desselben Gases wird nicht überschrieben.
+        same_gas = prev.get('gas') == gas
+        entries[uid] = {
+            'gas': gas,
+            'sample': float(prev.get('sample', prof.get('sample', flows['sample'])))
+            if same_gas else float(prof.get('sample', flows['sample'])),
+            'balance': float(prev.get('balance', prof.get('balance', flows['balance'])))
+            if same_gas else float(prof.get('balance', flows['balance'])),
+            'reserve': float(prev.get('reserve', flows['reserve'])),
+            'unit': str(prev.get('unit') or flows['unit']),
+            'ts': datetime.now().isoformat(timespec='seconds'),
+        }
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save gas: {e}', 'err')
+        self.log(f'Gas {gas} for {uid[:8]}', 'ok')
+
+    def set_flows(self, uid, sample=None, balance=None, reserve=None):
+        """Sample-/Balance-/Reserve-Fluss pro Sample setzen (mL/min)."""
+        if not uid:
+            return
+        entries = self.config.setdefault('sample_gas', {})
+        cur = entries.get(uid) if isinstance(entries.get(uid), dict) else {}
+        base = self.flows_for(uid)
+        entries[uid] = {
+            'gas': str(cur.get('gas') or base['gas']),
+            'sample': float(sample) if sample is not None else float(base['sample']),
+            'balance': float(balance) if balance is not None else float(base['balance']),
+            'reserve': float(reserve) if reserve is not None else float(base['reserve']),
+            'unit': str(cur.get('unit') or base['unit']),
+            'ts': datetime.now().isoformat(timespec='seconds'),
+        }
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save flows: {e}', 'err')
+        e = entries[uid]
+        self.log(f'Flows {e["gas"]} {e["sample"]:.1f}/{e["balance"]:.1f} {e["unit"]} '
+                 f'for {uid[:8]}', 'ok')
+
+    def set_default_flows(self, sample=None, balance=None, reserve=None):
+        """Instrument-Defaults fuer neue Proben setzen (Settings -> Instrument).
+
+        Schreibt das Profil des aktuellen Default-Gases UND das Settings-Feld
+        (beide bleiben so in sync), dann save_config.
+        """
+        gas = self.default_gas()
+        profiles = self.config.setdefault('gas_profiles',
+                                          dict(DEFAULT_CONFIG['gas_profiles']))
+        prof = profiles.setdefault(gas, dict(DEFAULT_CONFIG['gas_profiles'].get(gas) or {}))
+        if sample is not None:
+            prof['sample'] = round(float(sample), 1)
+            self.config['sample_flow'] = prof['sample']
+        if balance is not None:
+            prof['balance'] = round(float(balance), 1)
+            self.config['balance_flow'] = prof['balance']
+        if reserve is not None:
+            self.config['reserve_flow'] = round(float(reserve), 1)
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save flows: {e}', 'err')
+        f = self.default_flows()
+        self.log(f'Default flows {f["gas"]} {f["sample"]:.1f}/{f["balance"]:.1f} '
+                 f'reserve {f["reserve"]:.1f} {f["unit"]}', 'ok')
+
+    def gas_log_line(self, uid):
+        """Log-Zeile für einen geloggten Vorgang ('' ohne Gas-Satz).
+
+        Die .tprc-Datei selbst wird hier NICHT angefasst - TRIOS misst weiter
+        mit dem Labor-Default.
+        """
+        if uid not in (self.config.get('sample_gas') or {}):
+            return ''
+        f = self.flows_for(uid)
+        return (f'Gas {f["gas"]} {f["sample"]:.1f}/{f["balance"]:.1f} {f["unit"]} '
+                f'- gas recorded in the entry, TRIOS method keeps the lab default')
+
     # ── Data loading ────────────────────────────────────────────
 
     def _enrich_upload(self, up):
@@ -401,6 +564,11 @@ class Backend:
         """
         import_dir = Path(import_dir or self.config.get('trios_import_dir', ''))
         import_dir.mkdir(parents=True, exist_ok=True)
+        # Gas/Fluss-Satz des Samples gehört in den geloggten Vorgang (die
+        # .tprc-Datei bleibt unverändert - siehe gas_log_line()).
+        gas_line = self.gas_log_line(uid)
+        if gas_line:
+            self.log(gas_line, 'info')
         files = self.client.list_raw_files(uid) or []
         row = next((r for r in self.uploads if r['upload_id'] == uid), None)
         slot = self.slot_for(uid)
@@ -436,7 +604,10 @@ class Backend:
                                             str(a.get('upload_id') or '')))
         used = {self.slot_for(r['upload_id'])
                 for r in self.uploads if self.slot_for(r['upload_id'])}
-        free = [f'{n:02d}' for n in range(1, 31) if f'{n:02d}' not in used]
+        # Anzahl der Pan-Positionen kommt aus den Settings (DEFAULT_CONFIG
+        # num_pans), nicht mehr aus der harten 30.
+        num_pans = int(self.config.get('num_pans', 30))
+        free = [f'{n:02d}' for n in range(1, num_pans + 1) if f'{n:02d}' not in used]
         ok, failed = [], []
         for a in assignments:
             try:
@@ -453,6 +624,9 @@ class Backend:
                     raise RuntimeError('no free slot left')
                 slot = free.pop(0)
                 new_name = slot_filename(a.get('sample', ''), slot, uid)
+                gas_line = self.gas_log_line(uid)
+                if gas_line:
+                    self.log(gas_line, 'info')
                 tmp = import_dir / f'.tmp_{Path(rel).name}'
                 self.client.download_raw(uid, rel, str(tmp))
                 dest = import_dir / new_name
