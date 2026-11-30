@@ -26,6 +26,8 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+import tokens
+
 from fastapi import Request
 from fastapi.responses import Response
 from nicegui import app as nicegui_app
@@ -853,6 +855,7 @@ def page_admin(request: Request) -> None:
         _mail_panel(state)
         _recipient_panel(state)
         _notification_panel(state)
+        _token_panel(state)
         _queue_panel(state)
         _audit_panel(state)
 
@@ -986,6 +989,112 @@ def _notification_panel(state: Dict[str, Any]) -> None:
                   on_click=lambda: _save(state, {"notifications": {
                       event: bool(box.value) for event, box in boxes.items()}})) \
             .props("unelevated")
+
+
+def _token_panel(state: Dict[str, Any]) -> None:
+    """Create the operator PC tokens here instead of ssh-ing into the container.
+
+    NOMAD itself has no page for this in 1.4.2, and its HTTP route only mints for
+    the caller (see tokens.py). A token is a document in mongo, so the admin page
+    can write it - the value is shown exactly once, right after creation.
+    """
+    with ui.element("div").classes("tga-panel w-full"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("key", color=_accent()).classes("text-2xl")
+            ui.label("Operator access tokens").classes("text-lg font-medium")
+            ready = tokens.available()
+            ui.badge("ready" if ready else "database not reachable",
+                     color="green" if ready else "amber")
+        ui.label("One token per operator PC. The value appears once, directly "
+                 "after creating it - copy it into the operator app "
+                 "(Settings, NOMAD access token). It cannot be shown again.") \
+            .classes("text-sm text-grey-5")
+        if not ready:
+            ui.label("This panel needs pymongo and a reachable NOMAD database in "
+                     "this container. Without it the CLI in nomad/plugins/pat_cli.py "
+                     "still works via docker exec.").classes("text-sm text-grey-6")
+            return
+
+        created = state.setdefault("created_token", None)
+        show_box = ui.column().classes("w-full gap-1")
+        user_id = ui.input("NOMAD user id (uuid)",
+                           value=str(state.get("pat_user", ""))).classes("w-full")
+        name = ui.input("Token name, e.g. operator-lab-pc").classes("w-full")
+        scopes = ui.input("Scopes", value=", ".join(tokens.OPERATOR_SCOPES)) \
+            .classes("w-full")
+        with ui.row().classes("items-center gap-3"):
+            days = ui.number("Valid for (days)", value=365, format="%d").classes("w-40")
+            description = ui.input("Note (optional)").classes("flex-1")
+
+        def render_created() -> None:
+            show_box.clear()
+            tok = state.get("created_token")
+            if not tok:
+                return
+            with show_box:
+                with ui.element("div").classes("tga-panel w-full") \
+                        .style("border: 2px solid #16a34a"):
+                    ui.label("Copy this now - it is not stored anywhere") \
+                        .classes("text-sm font-medium")
+                    ui.input("Token", value=tok["raw"]).props("readonly") \
+                        .classes("w-full").style("font-family: monospace")
+                    ui.label(f'Scopes: {", ".join(tok["scopes"])} - '
+                             f'expires {tok["expires_at"][:10]}') \
+                        .classes("text-xs text-grey-6")
+
+        def create() -> None:
+            result = tokens.create_token(
+                user_id.value, name.value,
+                tokens.normalise_scopes(scopes.value),
+                int(days.value or 365), description.value or "")
+            if not result.get("ok"):
+                ui.notify(result.get("reason") or "Could not create the token",
+                          type="negative", position="top")
+                return
+            # No page reload here: it would throw away the value that is only
+            # shown once. The box below the button is enough.
+            state["created_token"] = result
+            state["pat_user"] = user_id.value
+            ui.notify("Token created - copy it now", type="positive", position="top")
+            render_created()
+
+        ui.button("Create token", icon="vpn_key", on_click=create) \
+            .props("unelevated").classes("self-start")
+        render_created()
+
+        ui.separator()
+        ui.label("Existing tokens").classes("text-sm font-medium")
+        listing = tokens.list_tokens(user_id.value or None)
+        if not listing:
+            ui.label("No tokens for this user.").classes("text-sm text-grey-5")
+        for tok in listing:
+            with ui.row().classes("items-center gap-2 w-full"):
+                ui.icon("key" if not tok["revoked"] else "key_off") \
+                    .classes("text-base " + ("text-grey-5" if tok["revoked"]
+                                             else "text-green-7"))
+                ui.label(tok["name"] or "(unnamed)").classes("text-sm flex-1")
+                ui.label(f'{len(tok["scopes"])} scopes') \
+                    .classes("text-xs text-grey-6 w-20 text-right")
+                ui.label(tok["expired_at"][:10] or "-") \
+                    .classes("text-xs text-grey-6 w-24 text-right")
+                ui.label(tok["last_used_at"][:10] if tok["last_used_at"] else "never used") \
+                    .classes("text-xs text-grey-6 w-24 text-right")
+                if tok["revoked"]:
+                    ui.badge("revoked", color="grey").classes("text-xs")
+                else:
+                    ui.button("", icon="block",
+                              on_click=lambda t=tok: _revoke(t["id"])) \
+                        .props("flat round dense size=sm color=grey-7") \
+                        .tooltip("Revoke this token")
+
+        def _revoke(tid: str) -> None:
+            res = tokens.revoke_token(tid)
+            if res.get("ok"):
+                ui.notify("Token revoked", type="positive", position="top")
+                ui.run_javascript("window.location.reload()")
+            else:
+                ui.notify(res.get("reason") or "Could not revoke",
+                          type="negative", position="top")
 
 
 def _queue_panel(state: Dict[str, Any]) -> None:
