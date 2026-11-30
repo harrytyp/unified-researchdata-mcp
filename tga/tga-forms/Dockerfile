@@ -6,7 +6,7 @@ WORKDIR /app
 # NOMAD database (NOMAD 1.4.2 has no page and its route only mints for the
 # caller). Pure-python driver, no build tools needed.
 RUN pip install --no-cache-dir nicegui==2.* requests msgpack matplotlib pymongo
-COPY app.py nomad_api.py style_css.py session_email.py ui_notify.py templates.py tokens.py ./
+COPY app.py nomad_api.py style_css.py session_email.py ui_notify.py templates.py tokens.py segments_check.py ./
 # Die Tests liegen mit im Image, damit sie auf dem Server direkt
 # laufen koennen (test_units und e2e_units brauchen nur die stdlib).
 COPY test_units.py e2e_units.py test_templates.py test_tokens.py ./
