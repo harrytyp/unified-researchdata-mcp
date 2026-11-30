@@ -85,17 +85,17 @@ print('3. Status setzen + Config-Persistenz OK')
 b.assign_slot('AAA111', '03')
 assert b.slot_for('AAA111') == '03'
 assert b.display_status('AAA111', has_result=False) == 'assigned'  # Slot -> assigned
-assert slot_filename('Probe A', '03', 'AAA111') == 'Probe A_03.tprc'
+assert slot_filename('Probe A', '03', 'AAA111') == '03_Probe A.tprc'
 print('4. Slot-Zuweisung + display_status=assigned OK')
 
-# 5. save_slot_files (lädt .tprc als {Sample}_{Slot}.tprc)
+# 5. save_slot_files (lädt .tprc als {Slot}_{Sample}.tprc - Slot VORNE)
 # Slots werden JETZT intern vergeben (atomar mit der Dateiarbeit — kein
 # Race mit dem Watcher). Erster freier Slot: 01.
 import_dir = Path(_tmp) / 'TRIOS' / 'Methods'
 ok, failed = b.save_slot_files([{'upload_id': 'AAA111', 'sample': 'Probe A'}], import_dir)
-assert ok and (import_dir / 'Probe A_01.tprc').exists(), f'ok={ok} failed={failed}'
+assert ok and (import_dir / '01_Probe A.tprc').exists(), f'ok={ok} failed={failed}'
 assert b.slot_for('AAA111') == '01', f'Slot muss intern vergeben sein, ist {b.slot_for("AAA111")}'
-print(f'5. Slot-Dateien OK: {(import_dir / "Probe A_01.tprc").name} (Slot intern vergeben)')
+print(f'5. Slot-Dateien OK: {(import_dir / "01_Probe A.tprc").name} (Slot intern vergeben)')
 
 # 5a. Probe OHNE .tprc darf keinen Slot verbrennen (Bug-Fix: Slots 3-4 statt 1-2)
 # CCC333 hat im FakeClient keinen .tprc-Raw-File -> muss fehlschlagen UND Slot 02
@@ -119,13 +119,13 @@ print('5b. Slot-Löschung bei measured OK')
 # fertig, EXE startet danach), werden beim ersten Tick hochgeladen.
 exp = Path(_tmp) / 'TRIOS' / 'Data'
 exp.mkdir(parents=True, exist_ok=True)
-# 'Probe A_03.tri' liegt schon (wie wenn TRIOS vor der EXE fertig war)
-(exp / 'Probe A_01.tri').write_bytes(b'fake tri')
-# file_owner wurde beim save_slot_files gesetzt (Probe A_03.tprc -> AAA111)
+# '01_Probe A.tri' liegt schon (wie wenn TRIOS vor der EXE fertig war)
+(exp / '01_Probe A.tri').write_bytes(b'fake tri')
+# file_owner wurde beim save_slot_files gesetzt (03_Probe A.tprc -> AAA111)
 b.config['auto_upload'] = True
 b.watcher_tick()  # erster Tick: MUSS die vorhandene .tri hochladen (kein Skip)
-# 'Probe A_01.tri' -> stem 'Probe A_01' -> file_owner['Probe A_03.tprc'] = AAA111
-assert b.config.get('uploaded_results', {}).get('Probe A_01.tri'),     'Datei die vor Start da war muss hochgeladen + geloggt werden'
+# '01_Probe A.tri' -> stem 'Probe A_01' -> file_owner['03_Probe A.tprc'] = AAA111
+assert b.config.get('uploaded_results', {}).get('01_Probe A.tri'),     'Datei die vor Start da war muss hochgeladen + geloggt werden'
 print('6. Restart-sicher: vorhandene .tri beim 1. Tick hochgeladen OK')
 # zweiter Tick: kein Doppel-Upload (im Log)
 n_before = len(b.config.get('uploaded_results', {}))
@@ -158,12 +158,12 @@ en_json = {
         ]
     }}
 }
-# file_owner: nach save_slot_files hat 'Probe A_01.tprc' -> AAA111 (aus Test 5)
+# file_owner: nach save_slot_files hat '01_Probe A.tprc' -> AAA111 (aus Test 5)
 json_fname = 'Probe A_01.json'
 (exp_json / json_fname).write_text(_json.dumps(en_json), encoding='utf-8')
 # Watcher: .json ist NEU (vorher nur .tri/.xlsx gesehen)
 b.watcher_tick()   # Runde nach dem .tri aus Test 6 — .json ist jetzt neu
-# Mapping: 'Probe A_01.json' -> stem 'Probe A_01' -> file_owner['Probe A_01.tprc'] = AAA111
+# Mapping: 'Probe A_01.json' -> stem 'Probe A_01' -> file_owner['01_Probe A.tprc'] = AAA111
 uid_mapped = b._map_result_to_upload(json_fname, exp_json)
 assert uid_mapped == 'AAA111', f"JSON-Mapping: erwartet AAA111, habe {uid_mapped}"
 # Versionierter Name enthält StartTime
@@ -185,7 +185,7 @@ class CountingClient(FakeClient):
         return True
 cc = CountingClient()
 b2 = Backend(client=cc)
-b2.file_owner = dict(b.file_owner)  # 'Probe A_01.tprc' -> AAA111 (aus Test 5)
+b2.file_owner = dict(b.file_owner)  # '01_Probe A.tprc' -> AAA111 (aus Test 5)
 # uploads: nur die Zeile mit sample 'Probe A' (AAA111) — für Sample-Name-Mapping
 b2.uploads = [r for r in b.uploads if r['upload_id'] == 'AAA111']
 # 'Probe C_99.json' hat KEINEN Stem-Treffer (kein 'Probe C_99.tprc' owner),
@@ -234,9 +234,9 @@ b4 = Backend(client=FakeClient())
 b4.refresh()
 b4.assign_slot('AAA111', '07')
 saved4 = b4.download_tprc('AAA111', import_dir=imp4)
-assert saved4 and Path(saved4[0]).name == 'Probe A_07.tprc', \
+assert saved4 and Path(saved4[0]).name == '07_Probe A.tprc', \
     f'Slot muss in den Dateinamen: {saved4}'
-assert b4.file_owner.get('Probe A_07.tprc') == 'AAA111'
+assert b4.file_owner.get('07_Probe A.tprc') == 'AAA111'
 print(f'FIX #4: download_tprc mit Slot → {Path(saved4[0]).name} OK')
 # ohne Slot bleibt der Originalname (BBB222 hat .tprc, aber keinen Slot)
 imp4b = Path(_tmp) / 'TRIOS' / 'Methods4b'

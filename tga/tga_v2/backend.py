@@ -188,9 +188,19 @@ def by_registration(rows):
 
 
 def slot_filename(sample, slot, uid):
-    """Filename convention: {Sample}_{Slot}.tprc (unique .tri names via stem)."""
+    """Filename convention: {Slot}_{Sample}.tprc.
+
+    The pan number comes FIRST: it is how the operator finds a method again in
+    TRIOS and how the files sort in the method folder. This has to match what
+    the server writes into the entry (`tprc_filename` = `NN_sample.tprc`), or
+    the same sample appears under two names and the watcher stops matching.
+    """
     base = sample if sample else f'exp{uid[:8]}'
-    return f'{base}_{slot}.tprc'
+    try:
+        label = f'{int(str(slot).strip()):02d}'
+    except (TypeError, ValueError):
+        label = str(slot).strip()
+    return f'{label}_{base}.tprc'
 
 
 # ─── Backend ───────────────────────────────────────────────────
@@ -230,10 +240,15 @@ class Backend:
 
     def display_status(self, uid, has_result=False):
         manual = self.manual_status(uid)
+        # A result on disk wins over a manual 'assigned'/'received': the
+        # measurement is done, and leaving the card in the pan column after the
+        # result arrived is exactly the "I have to click it myself" complaint.
+        # An explicit 'measured' or 'pending' stays the operator's decision.
+        if has_result and self.config.get('auto_mark_measured', True) \
+                and manual in (None, 'received', 'assigned'):
+            return 'measured'
         if manual:
             return manual
-        if has_result and self.config.get('auto_mark_measured', True):
-            return 'measured'
         slot = self.slot_for(uid)
         if slot:
             return 'assigned'
@@ -278,6 +293,42 @@ class Backend:
         except Exception as e:
             self.log(f'Could not save slot: {e}', 'err')
         self.log(f'Slot {slot} → {uid[:8]}', 'ok')
+        # Rename the method file the auto-download left under its old name.
+        # Without this the folder keeps "<sample>.tprc" AND "<slot>_<sample>.tprc"
+        # for the same sample, and TRIOS shows the method twice.
+        self._rename_tprc_for_slot(uid, slot)
+
+    def _rename_tprc_for_slot(self, uid, slot):
+        """Rename the downloaded .tprc to `<slot>_<sample>.tprc` in place.
+
+        The auto-download cannot know the slot (it stays unassigned on purpose),
+        so the file arrives as `<sample>.tprc`. Assigning the slot must move it
+        to the pan name instead of downloading a second copy - two files for one
+        sample make TRIOS list the method twice and leave a stale one behind.
+        """
+        folder = Path(self.config.get('trios_import_dir', '') or '.')
+        if not folder.is_dir():
+            return
+        row = next((r for r in self.uploads if r['upload_id'] == uid), None)
+        sample = str((row or {}).get('sample') or f'exp{uid[:8]}')
+        for ch in '\\/:*?"<>|':
+            sample = sample.replace(ch, '_')
+        target = folder / slot_filename(sample, slot, uid)
+        if target.exists():
+            self.file_owner[target.name] = uid
+            return
+        for candidate in (folder / f'{sample}.tprc',
+                          folder / f'{sample}_{uid[:5]}.tprc'):
+            if not candidate.exists():
+                continue
+            try:
+                candidate.replace(target)
+                self.file_owner.pop(candidate.name, None)
+                self.file_owner[target.name] = uid
+                self.log(f'Renamed {candidate.name} -> {target.name}', 'ok')
+            except OSError as e:
+                self.log(f'Could not rename {candidate.name}: {e}', 'warn')
+            return
 
     def clear_slot(self, uid):
         if uid in self.config.get('slot_assignments', {}):
