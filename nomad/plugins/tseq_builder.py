@@ -56,15 +56,22 @@ OFF_SEQ = 38                                  # 1-based record position
 
 
 def record_length(data: bytes, start: int = 0) -> int:
-    """Byte length of the record starting at ``start``, or -1 if not a record."""
+    """Byte length of the record starting at ``start``, or -1 if not a record.
+
+    Measured on the loadable device export (820 B, records 18..427 and
+    427..820): ``LENGTH_TAGGED`` includes its own length byte, so the payload
+    size sits at lt+13, and the record ends at ps+4+payload+4 - the trailer is
+    FOUR bytes. Both numbers were wrong here (lt+12, trailer 8), which put the
+    next record boundary in the middle of a record.
+    """
     lt = data.find(LENGTH_TAGGED, start)
     if lt < 0:
         return -1
-    ps = lt + len(LENGTH_TAGGED)   # LENGTH_TAGGED already includes its length byte
+    ps = lt + len(LENGTH_TAGGED)
     if ps + 4 > len(data):
         return -1
     payload = struct.unpack_from('<I', data, ps)[0]
-    end = ps + payload + TRAILER_LEN
+    end = ps + 4 + payload + TRAILER_LEN
     return end - start if end <= len(data) else -1
 
 

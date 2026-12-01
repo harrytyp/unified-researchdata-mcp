@@ -176,7 +176,9 @@ for label, title, slot, segs in SHAPES:
     region_bytes = lt - 1 - first          # lt-1 = the 0x0c length byte
     payload_at = lt + len(b'LengthTagged')
     payload = struct.unpack_from('<I', rec, payload_at)[0]
-    want_payload = len(rec) - payload_at - TRAILER_LEN
+    # Feld zaehlt ab ps+4 bis EOF MINUS 4-B-Trailer (gemessen am ladbaren
+    # Geraeteexport: 278 bei 409-B-Record und ps=123).
+    want_payload = len(rec) - payload_at - 8
     ok = region_field == region_bytes and payload == want_payload
     checks.append((f'length fields consistent: {label}', ok,
                    f'SGMT field {region_field} vs region {region_bytes} B, '
@@ -211,13 +213,15 @@ for slot, want in (('01', '01 - Ramp 600'), ('7', '07 - Ramp 600'),
                                       'rate': 10.0}]}])
     rec = split_to_tprc(data)[0]
     ps = _payload_start(rec)
-    title_len = rec[ps + 16]
-    title = rec[ps + 17:ps + 17 + title_len].decode('ascii', 'replace')
+    # Das Titelfeld bleibt leer (vier Nullbytes) - genau wie im ladbaren
+    # Geraeteexport. Ein Titel dort verschiebt die Text-GUID und TRIOS meldet
+    # "Guid should contain 32 digits".
+    title_field = rec[ps + 16:ps + 20]
     tri = [t.decode('ascii', 'replace')
            for t in _re.findall(rb'[ -~]{6,}\.tri', rec)]
-    checks.append((f'slot {slot}: title carries the pan',
-                   title == want, f'title={title!r}'))
-    checks.append((f'slot {slot}: .tri path carries the same name',
+    checks.append((f'slot {slot}: title field empty like the device export',
+                   title_field == bytes(4), f'{title_field.hex()}'))
+    checks.append((f'slot {slot}: .tri path carries the pan',
                    bool(tri) and want in tri[0], f'{tri[:1]}'))
 
 # No pan, no prefix, and the path must not invent one either.
@@ -225,8 +229,9 @@ data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
                     'segments': [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]}])
 rec = split_to_tprc(data)[0]
 ps = _payload_start(rec)
-title = rec[ps + 17:ps + 17 + rec[ps + 16]].decode('ascii', 'replace')
-checks.append(('no slot: title stays unprefixed', title == 'Ramp 600', title))
+tri = [t.decode('ascii', 'replace') for t in _re.findall(rb'[ -~]{6,}\.tri', rec)]
+checks.append(('no slot: .tri path stays unprefixed',
+               bool(tri) and 'Ramp 600' in tri[0], tri[:1]))
 
 
 print('\n== the parser sees every block, not just the second one ==')
