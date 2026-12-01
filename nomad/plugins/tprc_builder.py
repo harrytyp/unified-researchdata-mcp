@@ -250,8 +250,16 @@ def _patch_procedure_name(data: bytearray, name: str) -> bool:
     old = bytes(data[title_pos:title_pos + 4])
     if old == b'\x00\x00\x00\x00':
         # Empty base template: the four placeholder bytes become the title.
+        # The title sits at +16 in the LengthTagged PAYLOAD, i.e. AFTER that
+        # section, so LengthTagged itself does not move and the container length
+        # at offset 36 (which ends at LengthTagged) stays correct. Only the
+        # payload size at +0 changes - it counts to EOF.
+        # (Measured: writing the container length here as well would push it past
+        # the section it describes. Earlier note that "offset 36 grows too" was
+        # about the SGMT insert, which happens BEFORE LengthTagged.)
+        delta = len(tlv) - 4
         data[title_pos:title_pos + 4] = tlv
-        struct.pack_into('<I', data, size_pos, payload_size + len(tlv) - 4)
+        struct.pack_into('<I', data, size_pos, payload_size + delta)
         return True
     # A real export already carries a title. Keep the field length (in-place,
     # space padded) so nothing behind it shifts - the same rule the historic

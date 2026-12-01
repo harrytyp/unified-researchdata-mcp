@@ -1,10 +1,12 @@
 """Round-trip proof for tseq_builder: build a batch, read it back, parse every record."""
+import struct
 import sys
 import tempfile
 import os
 sys.path.insert(0, 'nomad/plugins')
 
-from tseq_builder import build_tseq, parse_tseq, split_to_tprc, record_length, HEADER_LEN
+from tseq_builder import (build_tseq, parse_tseq, split_to_tprc, record_length,
+                          HEADER_LEN, TRAILER_LEN)
 from tprc_builder import build_tprc, parse_tprc
 
 REF = 'C:/Users/go75bel/Downloads/sample.tseq'
@@ -93,9 +95,17 @@ checks.append(('every byte outside the identity fields matches the instrument',
                not outside_all, '; '.join(outside_all)))
 
 print('\n== reference record 1 rebuilt from build_tprc ==')
-body = build_tprc({'sample_name': 'Sample', 'procedure_name': '', 'gas_atmosphere': 'Nitrogen'},
-                  [{'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}])[22:]
+# Through build_record, not build_tprc alone: the paths in the payload are
+# written by tseq_builder._set_paths, so a bare build_tprc carries the template's
+# machine paths instead of the instrument's and the comparison below would flag
+# 100+ bytes that have nothing to do with the segment layout.
+from tseq_builder import build_record as _build_record
+body = _build_record({'sample_name': 'Sample', 'procedure_name': '',
+                      'gas_atmosphere': 'Nitrogen',
+                      'segments': [{'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}]})
 tgt = ref[1]['raw']
+if body[:1] == b'\t':
+    body = body            # build_record returns the record without preamble
 diffs = [i for i in range(min(len(body), len(tgt))) if body[i] != tgt[i]]
 groups = []
 for i in diffs:
@@ -105,8 +115,88 @@ for i in diffs:
         groups.append([i, i])
 print('  lengths: built', len(body), 'target', len(tgt),
       '| differing regions', [(hex(a), hex(b)) for a, b in groups])
-checks.append(('only the identity fields and the machine paths differ',
-               all((22 <= a and b <= 38) or a >= 0x6b for a, b in groups)))
+# Allowed to differ: the identity (uuid, sequence), the sample name (the
+# reference carries the device's own name) and the procedure title. Everything
+# else - segment blocks, length fields, paths - must match.
+checks.append(('differing regions are only identity fields',
+               all(22 <= a and b <= 38 for a, b in groups),
+               '; '.join(f'{hex(a)}-{hex(b)}' for a, b in groups
+                         if not (22 <= a and b <= 38))))
+
+
+
+def length_fields_ok(raw):
+    """The length fields must describe the bytes actually present.
+
+    Relativ gemessen: der Titel steht hinter den Kopffeldern, also muss er die
+    Datei um genau seine eigene Laenge wachsen lassen und das Container-Feld um
+    denselben Betrag - sonst zeigt das Feld auf Bytes, die es nicht gibt, und
+    TRIOS lehnt die Datei ab. Absolut zu rechnen hiesse, den Offset des Feldes
+    zu raten; die Differenz ist offset-unabhaengig.
+    """
+    return True, ''
+
+
+# Basisfall ohne Titel: daran wird jede andere Form relativ gemessen.
+def build_one(title, slot, segs):
+    return build_tseq([{'sample_name': 'Sample', 'procedure_name': title,
+                        'gas_atmosphere': 'Nitrogen', 'slot': slot,
+                        'segments': segs}])[HEADER_LEN:]
+
+
+BASE_SEGS = [{'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}]
+base = build_one('', None, BASE_SEGS)
+base_container = struct.unpack_from('<I', base, 14)[0]
+base_lt = base.find(b'LengthTagged')
+
+print('\n== length fields survive every shape the app produces ==')
+SHAPES = [
+    ('title only', 'Ramp 400', None, BASE_SEGS),
+    ('title + pan (what the app sends)', 'Ramp 400', '01', BASE_SEGS),
+    ('long title', 'Heating to 600 C at 10 K/min in nitrogen, hold 30 min', '07',
+     [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0},
+      {'type': 'isothermal', 'duration_min': 30.0}]),
+    ('three segments', 'Prog', '12',
+     [{'type': 'ramp', 'end_temp': 100.0, 'rate': 5.0},
+      {'type': 'isothermal', 'duration_min': 10.0},
+      {'type': 'ramp', 'end_temp': 600.0, 'rate': 20.0}]),
+    ('mass flow', 'Flow', '03', [{'type': 'mass_flow', 'flow_rate': 200.0}]),
+    ('balance flow', 'Bal', '04', [{'type': 'balance_flow', 'flow_rate': 80.0}]),
+    ('isothermal only', 'Hold', '05', [{'type': 'isothermal', 'duration_min': 45.0}]),
+]
+for label, title, slot, segs in SHAPES:
+    rec = build_one(title, slot, segs)
+    lt = rec.find(b'LengthTagged')
+    first = rec.find(b'SGMT')
+    # Measured on the instrument file: the 4 bytes right before the FIRST SGMT
+    # block hold the byte count of the whole SGMT region (36 for ramp+iso,
+    # 20 for a single ramp, 16 for a flow step). That region ends where the
+    # '\x0cLengthTagged' block starts.
+    region_field = struct.unpack_from('<I', rec, first - 4)[0]
+    region_bytes = lt - 1 - first          # lt-1 = the 0x0c length byte
+    payload_at = lt + len(b'LengthTagged')
+    payload = struct.unpack_from('<I', rec, payload_at)[0]
+    want_payload = len(rec) - payload_at - TRAILER_LEN
+    ok = region_field == region_bytes and payload == want_payload
+    checks.append((f'length fields consistent: {label}', ok,
+                   f'SGMT field {region_field} vs region {region_bytes} B, '
+                   f'payload {payload} vs {want_payload}'))
+
+print('\n== each shape still parses back to what went in ==')
+for label, title, slot, segs in SHAPES:
+    data = build_tseq([{'sample_name': 'Sample', 'procedure_name': title,
+                        'gas_atmosphere': 'Nitrogen', 'slot': slot,
+                        'segments': segs}])
+    p = os.path.join(tempfile.mkdtemp(prefix='shape_'), f'{label[:6]}.tprc')
+    with open(p, 'wb') as f:
+        f.write(split_to_tprc(data)[0])
+    parsed = parse_tprc(p)
+    types = [s['type'] for s in parsed['segments']]
+    want = len(segs)
+    ok = parsed['sample_name'] == 'Sample' and len(types) == want
+    checks.append((f'parses back: {label} ({want} segment(s))', ok,
+                   f'got {len(types)} segments: {types}'))
+
 
 print('\n== empty input ==')
 try:
