@@ -1,9 +1,9 @@
 {
-  "version": "1.4.0",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.4.0/TGA_Operator.exe",
-  "sha256": "ed0953328c49fcce71a80731351f3a35f5c5f5dd88e2ba710fc5aca23271f998",
-  "size": 42979837,
-  "notes": "Updating works from every older version with one click: builds are now made with PyInstaller 6.22.3, which no longer rejects a relaunched process that lost its parent. The app also cleans up the leftover _MEI folders that killed or updated sessions leave behind (688 MB had collected here). New icon. Includes everything from 1.3.x: batch .tseq, operator sign-in, durable queue.",
+  "version": "1.5.0",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.0/TGA_Operator.exe",
+  "sha256": "5d889e4cb42273f3a4347d4e83b3f15b96a77aebb388bc604ce0984429d159bf",
+  "size": 42983232,
+  "notes": "The PIN is gone. The operator signs in with their own NOMAD account: the app opens a browser window, the TGA form on the NOMAD origin confirms who that is and hands a scoped token back to the app, which then works as that person. Every comment, upload and NOMAD entry carries the real account instead of a name somebody picked from a list. Signing in again stays one click, and signing out keeps the token so it does not have to be minted twice. Also in this build: the pan-number field appears only on cards in the pan column.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.4.0"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.0"
 }
