@@ -1,9 +1,9 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.1/TGA_Operator.exe",
-  "sha256": "b87527cb56f81697c4b8dcf9b91e6b7a735a2140b26cac46e3cad17150270292",
-  "size": 42997602,
-  "notes": "Two slot bugs and one missing download. A card dragged out of the pan now releases its pan number, so a position cannot stay occupied by a sample that is no longer in the instrument. Slot assignments whose upload is gone (deleted, failed test run) are pruned on refresh - they used to block a pan position forever with no card left to free it. Assigning a taken position is refused instead of silently overwriting the previous owner. New: \"Download this pan\" writes one .tseq for everything in the pan, in pan order, without selecting anything first. The batch module is now actually inside the packaged app - it was missing there, so the export answered \"tseq_builder.py not found\".",
+  "sha256": "bb980145d18ee8ac672246f7d0748856eddcbcc0928f939f8acad527cef8ca14",
+  "size": 42984977,
+  "notes": "Drag & drop feedback on the board (the hovered column is ringed, the dragged card dims) and the form validation shows every problem at its own field, with one screen-reader announcement and focus on the first invalid control.",
   "mandatory": false,
   "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.1"
 }

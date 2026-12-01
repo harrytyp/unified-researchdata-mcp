@@ -6,7 +6,11 @@ datas = [('tga_dark.css', '.'), ('tga.png', '.'),
          # a module: PyInstaller only follows imports, so they were absent from
          # the packaged app and the batch download answered "tseq_builder.py not
          # found next to the app". Ship them as data so they sit beside the exe.
-         ('tseq_builder.py', '.'), ('tprc_builder.py', '.')]
+         # The sources live in nomad/plugins - a bare ('tseq_builder.py', '.') only
+         # worked from a working directory that happened to contain a copy, which
+         # is why the build failed with "Unable to find ... tga_v2/tseq_builder.py".
+         ('../../nomad/plugins/tseq_builder.py', '.'),
+         ('../../nomad/plugins/tprc_builder.py', '.')]
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('uvicorn')
