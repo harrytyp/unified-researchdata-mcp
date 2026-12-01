@@ -1,9 +1,9 @@
 {
-  "version": "1.5.4",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.4/TGA_Operator.exe",
-  "sha256": "00cffcbe11f158c39a47f6a7968a6774234cc375e6cdf5bdd51f7c1da34bc12a",
-  "size": 42985452,
-  "notes": "Gesamttest ueber alle Bedienerfunktionen (45 Checks, dreimal gruen). Sequenzdatei laedt in TRIOS, Suche findet auch Metadaten, Loeschen stellt die Liste wieder her.",
+  "version": "1.5.5",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.5/TGA_Operator.exe",
+  "sha256": "17884d8632cad06f790c9182f35e0427f2ea927619a52b99f5cff8bd253b2d58",
+  "size": 42989151,
+  "notes": "Purge-Fluesse kommen jetzt aus den Settings der App und stehen in jeder .tprc (Einzel und Batch): MassFlow/BalanceFlow vor jedem Temperaturschritt. Formular und Server schreiben keine Fluesse mehr. Auto-Download wieder intakt (fehlende _auto_tprc_name zurueck).",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.1"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.5"
 }
