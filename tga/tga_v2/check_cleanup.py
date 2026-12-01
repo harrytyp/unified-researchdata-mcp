@@ -51,6 +51,14 @@ os.utime(old_dir, (long_ago, long_ago))
 
 sys.frozen = True
 sys._MEIPASS = str(own)
+# Der Sweep fragt per PowerShell, ob eine TGA_Operator.exe laeuft, und haelt
+# sich dann zurueck (richtig so). Fuer den Test muss eine laufende Instanz
+# ausgeblendet werden - sonst prueft er die Umgebung, nicht die Logik.
+_real_run = ns['subprocess'].run
+class _NoProcs:
+    stdout = b''
+    returncode = 0
+ns['subprocess'].run = lambda *a, **k: _NoProcs()
 saved_env = {k: os.environ.get(k) for k in ('TMP', 'TEMP')}
 os.environ['TMP'] = str(work)
 os.environ['TEMP'] = str(work)

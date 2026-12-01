@@ -113,9 +113,12 @@ def type_search(page, text, want_match=True, tries=3):
         wait_until(page, "() => { const c=[...document.querySelectorAll('.tga-col')]"
                          ".find(x=>/Measured/i.test(x.innerText));"
                          "return c && !/match/i.test(c.innerText); }", 6000)
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(400)
         s = page.locator('input[placeholder*="Search measured"]')
         if not s.count():
+            continue
+        if s.first.input_value() != '':
+            # Feld traegt noch Text - dann wuerde getippt ANGEHAENGT.
             continue
         s.first.click()
         s.first.type(text, delay=70)
@@ -184,13 +187,19 @@ def main():
                              ".find(x=>/Measured/i.test(x.innerText));"
                              "return c && !/match/i.test(c.innerText); }")
             page.wait_for_timeout(800)
+            page.wait_for_timeout(600)
             after = measured(page)
+            field_now = (page.locator('input[placeholder*="Search measured"]').first.input_value()
+                         if page.locator('input[placeholder*="Search measured"]').count() else '?')
             check('Leeren findet wieder alle Karten', after['cards'] == before['cards'],
                   f"{after['cards']} vs {before['cards']}")
-            check('Feld ist wirklich leer', search.first.input_value() == '',
-                  search.first.input_value())
+            check('Feld ist wirklich leer', field_now == '', repr(field_now))
 
         print('== Detail-Panel ==')
+        # Den Suchfeld-Fokus loesen: ein Klick auf den Titel geht sonst ins
+        # gerade erst verlassene Feld.
+        page.locator('body').click(position={'x': 5, 'y': 5})
+        page.wait_for_timeout(600)
         # Nur Hinweis: nach einem Auto-Refresh kann es offen sein.
         print(f"  (Hinweis) Panel vor dem Klick geschlossen: {detail_panel(page)['hidden']}")
         page.locator('.tga-card .tga-title').first.click()

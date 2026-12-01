@@ -1,9 +1,9 @@
 {
-  "version": "1.5.3",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.3/TGA_Operator.exe",
-  "sha256": "c4b454ad86d7446baf144ea58fcfc63c424dd84dd4aea01ddfc6451d54382077",
-  "size": 42984975,
-  "notes": "Sequenzdatei (.tseq) repariert: TRIOS meldete \"corrupted sequence file / Guid should contain 32 digits\". Der Titel im Datensatz hatte die Text-GUID verschoben; ausserdem sassen zwei Laengenfelder um vier Bytes falsch. Die erzeugte Datei ist jetzt strukturgleich zum Geraeteexport.",
+  "version": "1.5.4",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.4/TGA_Operator.exe",
+  "sha256": "00cffcbe11f158c39a47f6a7968a6774234cc375e6cdf5bdd51f7c1da34bc12a",
+  "size": 42985452,
+  "notes": "Gesamttest ueber alle Bedienerfunktionen (45 Checks, dreimal gruen). Sequenzdatei laedt in TRIOS, Suche findet auch Metadaten, Loeschen stellt die Liste wieder her.",
   "mandatory": false,
   "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.1"
 }
