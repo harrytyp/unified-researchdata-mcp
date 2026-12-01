@@ -249,18 +249,27 @@ def _patch_procedure_name(data: bytearray, name: str) -> bool:
     title_pos = ps + 16
     old = bytes(data[title_pos:title_pos + 4])
     if old == b'\x00\x00\x00\x00':
-        # Empty base template: the four placeholder bytes become the title.
-        # The title sits at +16 in the LengthTagged PAYLOAD, i.e. AFTER that
-        # section, so LengthTagged itself does not move and the container length
-        # at offset 36 (which ends at LengthTagged) stays correct. Only the
-        # payload size at +0 changes - it counts to EOF.
-        # (Measured: writing the container length here as well would push it past
-        # the section it describes. Earlier note that "offset 36 grows too" was
-        # about the SGMT insert, which happens BEFORE LengthTagged.)
-        delta = len(tlv) - 4
-        data[title_pos:title_pos + 4] = tlv
-        struct.pack_into('<I', data, size_pos, payload_size + delta)
-        return True
+        # MEASURED, and this is the bug TRIOS reported as "Failed to load a
+        # corrupted sequence file ... Guid should contain 32 digits":
+        #
+        # In the loadable device export (Downloads/sample.tseq) those four bytes
+        # are an EMPTY title field, and the record is 409 B with the text GUID
+        # (the $-GUID of the operation) at +259. Writing a title here grows the
+        # record by its length and pushes EVERYTHING behind it - including that
+        # GUID field - forward. Measured: ``01 - Ramp 600`` moves the GUID from
+        # +259 to +269, and TRIOS then reads 32 digits from a wrong offset and
+        # refuses the whole batch.
+        #
+        # In a full .tprc export (legacy/tprc-testoutputs/exp4955.tprc) a title
+        # DOES sit at +16 - but there it is followed by ``02 PB 04 PT30``, i.e.
+        # the operator/pan-type fields the template does not carry at all. So
+        # the real format has a title only together with those fields; bolting a
+        # title onto this template produces a shape no real file has.
+        #
+        # The method name therefore goes into the .tri PATH only (see
+        # _patch_tri_path) - that is what TRIOS lists as the method, it sits
+        # behind the GUID, and it does not move anything the reader parses.
+        return False
     # A real export already carries a title. Keep the field length (in-place,
     # space padded) so nothing behind it shifts - the same rule the historic
     # marker patch used. A title that does not fit is truncated, never split.

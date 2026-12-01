@@ -44,7 +44,13 @@ HEADER = b'\x11Instrument Type:1'
 HEADER_LEN = len(HEADER)                      # 18
 LENGTH_TAGGED = b'\x0cLengthTagged'
 TPRC_PREAMBLE_LEN = 22                        # b'\tVERSIONED' + u32 6 + u32 1 + u32 9
-TRAILER_LEN = 8                               # zero bytes behind the payload
+TRAILER_LEN = 4                               # zero bytes behind the payload
+# Measured on the loadable device export (Downloads/sample.tseq, 820 B): the
+# records run 18..427 and 427..820, i.e. 409 + 393. With ps = lt+13 and
+# end = ps + payload + TRAILER_LEN that gives 427 and 820 - so the trailer is
+# FOUR bytes. The old value 8 landed 4 bytes inside the next record, which made
+# every record-boundary computation wrong (the generated file still had correct
+# in-record length fields, which is why the error only showed up in TRIOS).
 OFF_UUID = 22                                 # record identity, 16 B, bytes_le
 OFF_SEQ = 38                                  # 1-based record position
 
@@ -82,11 +88,16 @@ def _write_lengths(rec: bytearray) -> None:
     lt = rec.find(LENGTH_TAGGED)
     if lt < 0:
         raise ValueError('record has no LengthTagged section')
-    # Container length at +14 counts from the VERSIONED block start: lt - 14
-    # minus the 4 length bytes already at +14. Measured: lt 110 -> 92, lt 94 -> 76.
+    # Container length at +14 counts from the VERSIONED block start: lt - 18.
+    # Measured: lt 110 -> 92, lt 94 -> 76.
     struct.pack_into('<I', rec, 14, lt - 18)
     ps = lt + len(LENGTH_TAGGED)
-    struct.pack_into('<I', rec, ps, len(rec) - ps - TRAILER_LEN)
+    # Payload field: counts from ps+4 to EOF MINUS the 4-byte trailer. Measured
+    # on the loadable device export (record 409 B, ps 123): field = 278 and
+    # field + ps + 4 = 405, i.e. exactly 4 bytes short of the 409-byte record.
+    # Writing len - ps - 4 (as this did) added those 4 trailer bytes into the
+    # length, so TRIOS read a payload that ran past its own record.
+    struct.pack_into('<I', rec, ps, len(rec) - ps - 8)
 
 
 # The template carries the paths of the machine that produced it. TRIOS reads
