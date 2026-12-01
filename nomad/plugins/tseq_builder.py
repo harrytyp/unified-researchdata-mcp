@@ -204,6 +204,9 @@ def build_record(procedure: Dict, sequence: int = 1,
         'procedure_name': procedure.get('procedure_name') or '',
         'gas_atmosphere': procedure.get('gas_atmosphere') or 'Nitrogen',
         'slot': procedure.get('slot') or procedure.get('pan_number'),
+        # Purge flows, set in the app's Settings. A run without them carries
+        # only temperature steps and TRIOS shows no pre-flow.
+        'flows': procedure.get('flows') or {},
     }
     segments = procedure.get('segments') or []
     kwargs = {'template_path': template_path} if template_path else {}

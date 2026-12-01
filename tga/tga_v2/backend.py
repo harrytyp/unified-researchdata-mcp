@@ -643,13 +643,21 @@ class Backend:
         procedures = []
         for r in sorted(rows, key=lambda x: str(self.slot_for(x['upload_id']))):
             uid = r['upload_id']
+            # The purge flows are set in the app's Settings (gas_profiles per
+            # gas, plus the reserve flow). Without handing them to the builder
+            # the .tseq carried ONLY temperature steps: TRIOS then shows no
+            # pre-flow for the run, because in a real instrument program the
+            # MassFlow/BalanceFlow blocks stand in front of every step. The
+            # values were correct in the Settings all along - they just never
+            # reached the file.
+            flows = self.flows_for(uid)
             procedures.append({
                 'sample_name': r.get('sample') or f'exp{uid[:8]}',
                 'procedure_name': r.get('procedure') or '',
-                'gas_atmosphere': self.config.get('sample_gas', {}).get(uid)
-                                  or self.config.get('gas_atmosphere') or 'Nitrogen',
+                'gas_atmosphere': flows.get('gas') or 'Nitrogen',
                 'slot': self.slot_for(uid),
                 'segments': r.get('segments') or [],
+                'flows': flows,
             })
 
         import sys as _sys

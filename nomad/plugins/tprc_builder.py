@@ -363,17 +363,30 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
 
     blocks = bytearray()
     start_id = 903  # arbitrary free-running id, never referenced (verified)
+    # The purge flows belong to every step: in a real instrument program
+    # (legacy/tprc-testoutputs/exp4955.tprc) each temperature step is preceded
+    # by a MassFlow + BalanceFlow pair. Measured there: MassFlow 200,
+    # BalanceFlow 200, Isotherm, MassFlow 40, BalanceFlow 40, Ramp, ... - so a
+    # run without them shows no pre-flow in TRIOS at all.
+    flows = params.get('flows') or {}
+    sample_flow = flows.get('sample')
+    balance_flow = flows.get('balance')
     for i, seg in enumerate(segments):
         seg_type = (seg.get('type') or 'Ramp').lower()
-        bid = start_id + i
+        bid = start_id + i * 3
+        if seg_type in ('ramp', 'isothermal') and sample_flow is not None:
+            blocks += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
+            if balance_flow is not None:
+                blocks += _make_sgmt_block(T_BALFLOW, bid + 1, float(balance_flow))
         if seg_type == 'ramp':
-            blocks += _make_sgmt_block(T_RAMP, bid, float(seg['end_temp']), float(seg['rate']))
+            blocks += _make_sgmt_block(T_RAMP, bid + 2,
+                                       float(seg['end_temp']), float(seg['rate']))
         elif seg_type == 'isothermal':
-            blocks += _make_sgmt_block(T_ISO, bid, float(seg['duration_min']))
+            blocks += _make_sgmt_block(T_ISO, bid + 2, float(seg['duration_min']))
         elif seg_type == 'mass_flow':
-            blocks += _make_sgmt_block(T_MASSFLOW, bid, float(seg['flow_rate']))
+            blocks += _make_sgmt_block(T_MASSFLOW, bid + 2, float(seg['flow_rate']))
         elif seg_type == 'balance_flow':
-            blocks += _make_sgmt_block(T_BALFLOW, bid, float(seg['flow_rate']))
+            blocks += _make_sgmt_block(T_BALFLOW, bid + 2, float(seg['flow_rate']))
 
     # ── 4. Insert blocks before LengthTagged, fix the two length fields ──
     block_len = len(blocks)

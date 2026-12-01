@@ -71,11 +71,15 @@ print('\n== the whole file, rebuilt from the same procedures ==')
 # then compared loosely, so a wrong length offset slipped through and TRIOS
 # refused the generated batch. Now the ENTIRE file is compared, and any
 # difference outside the identity fields (uuid + sequence) is a failure.
+# Die Vorlauf-Fluesse gehoeren zum Programm: im Geraeteexport steht vor jedem
+# Temperaturschritt ein MassFlow/BalanceFlow-Paar. Ohne sie traegt die Datei nur
+# Temperaturschritte und TRIOS zeigt keinen Vorlauf.
+_REF_FLOWS = {'sample': 200.0, 'balance': 200.0, 'gas': 'Nitrogen'}
 ref_procs = [
-    {'sample_name': '1NYRx tga test on site', 'segments': [
+    {'sample_name': '1NYRx tga test on site', 'flows': _REF_FLOWS, 'segments': [
         {'type': 'ramp', 'end_temp': 40.0, 'rate': 10.0},
         {'type': 'isothermal', 'end_temp': 40.0, 'duration_min': 1.0}]},
-    {'sample_name': 'Sample', 'segments': [
+    {'sample_name': 'Sample', 'flows': _REF_FLOWS, 'segments': [
         {'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}]},
 ]
 rebuilt = build_tseq(ref_procs)

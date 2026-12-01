@@ -1231,6 +1231,19 @@ def _generate_tprc_from_entry(entry: Any, archive: Any, logger: Any) -> None:
         "procedure_name": procedure_name or "TGA procedure",
         "gas_atmosphere": gas_map.get(gas, gas) if gas else "Nitrogen",
     }
+    # Purge flows from the request (the form fills them from the lab standard).
+    # Without them the .tprc carries only temperature steps, and TRIOS shows no
+    # pre-flow for the run - measured on a device program, where every step is
+    # preceded by a MassFlow + BalanceFlow pair.
+    _sample_flow = _to_unit(getattr(entry, "gas_flow_rate", None), "mL / minute")
+    _balance_flow = _to_unit(getattr(entry, "balance_flow_rate", None), "mL / minute")
+    _flows = {}
+    if _sample_flow is not None:
+        _flows["sample"] = _sample_flow
+    if _balance_flow is not None:
+        _flows["balance"] = _balance_flow
+    if _flows:
+        params["flows"] = _flows
     if pan_number is not None:
         # tprc_builder prefixes the title itself (with_slot); the processor only
         # passes the number so the same rule lives in one place.
