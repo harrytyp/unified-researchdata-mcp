@@ -1,9 +1,9 @@
 {
-  "version": "1.3.3",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.3.3/TGA_Operator.exe",
-  "sha256": "85ff8a4789a1ed0ea8a5057187b4ae82087e4f6069c882c8e356403e72d1d421",
-  "size": 42952692,
-  "notes": "Fix for the update restart: after installing, the new build now starts reliably (the previous version could die with 'security validation failure' and leave its temporary directory behind). New application icon. Everything from 1.3.2 is included: batch .tseq, operator sign-in, durable queue.",
+  "version": "1.4.0",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.4.0/TGA_Operator.exe",
+  "sha256": "ed0953328c49fcce71a80731351f3a35f5c5f5dd88e2ba710fc5aca23271f998",
+  "size": 42979837,
+  "notes": "Updating works from every older version with one click: builds are now made with PyInstaller 6.22.3, which no longer rejects a relaunched process that lost its parent. The app also cleans up the leftover _MEI folders that killed or updated sessions leave behind (688 MB had collected here). New icon. Includes everything from 1.3.x: batch .tseq, operator sign-in, durable queue.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.3.3"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.4.0"
 }

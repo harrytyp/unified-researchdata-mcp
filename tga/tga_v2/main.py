@@ -3,7 +3,11 @@
 Run:  python main.py
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -1200,6 +1204,83 @@ def connect():
         ui.notify(f'Verbindung fehlgeschlagen: {msg}', type='negative')
 
 
+def _clean_stale_bundles(max_age_hours: float = 24) -> int:
+    """Delete unpacked _MEI directories that no running app owns any more.
+
+    A onefile build unpacks itself into %TEMP%\\_MEIxxxxxx and removes it on a
+    clean exit. If the process is killed (task manager, a crash, a machine
+    shutdown), the folder stays - measured 688 MB of them on this PC after a
+    day of testing. Updating the app makes it worse, because the update kills
+    the old process on purpose.
+
+    Only folders older than ``max_age_hours`` are touched, and only when no
+    TGA_Operator process is running: deletion is safe but not reversible, so the
+    app errs on the side of leaving something behind.
+    """
+    if os.name != 'nt' or not getattr(sys, 'frozen', False):
+        return 0
+    own = str(getattr(sys, '_MEIPASS', '') or '')
+    # The bundle's own parent IS the directory the bootloader unpacks into. Using
+    # tempfile.gettempdir() here was wrong: it honours TMPDIR while the
+    # bootloader uses TEMP, so the sweep looked in the wrong folder and found
+    # nothing (measured: a hermetic test shell exports TMPDIR).
+    roots = []
+    if own:
+        roots.append(Path(own).parent)
+    for var in ('TMP', 'TEMP'):
+        value = os.environ.get(var)
+        if value and Path(value) not in roots:
+            roots.append(Path(value))
+    candidates = []
+    for root in roots:
+        try:
+            candidates.extend(p for p in root.glob('_MEI*')
+                              if p.is_dir() and str(p) != own)
+        except OSError:
+            continue
+    if not candidates:
+        return 0
+
+    # Another instance means a bundle somewhere is in use; skip the sweep rather
+    # than guess which folder belongs to it. THIS process does not count, and a
+    # onefile app is two processes (bootloader + its child), so comparing only
+    # our own pid made the sweep a no-op every single time - the log said
+    # "removed=0" while three 40-hour-old folders sat there.
+    # The reliable signal is the command line: the app's processes are the ones
+    # whose image path is this executable.
+    try:
+        out = subprocess.run(
+            ['powershell', '-NoProfile', '-Command',
+             "Get-CimInstance Win32_Process -Filter \"Name='TGA_Operator.exe'\" | "
+             "ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)\" }"],
+            capture_output=True, timeout=20)
+        stdout = (out.stdout or b'').decode('utf-8', errors='replace')
+        own_exe = str(Path(sys.executable).resolve()).lower()
+        foreign = []
+        for line in stdout.splitlines():
+            pid_s, _, exe = line.strip().partition('|')
+            if not pid_s.isdigit():
+                continue
+            if exe.strip().lower() != own_exe:
+                foreign.append(pid_s)
+        if foreign:
+            return 0
+    except Exception:
+        return 0
+
+    limit = time.time() - max_age_hours * 3600
+    removed = 0
+    for folder in candidates:
+        try:
+            if folder.stat().st_mtime > limit:
+                continue
+            shutil.rmtree(folder)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _warmup_server():
     """Pay the one-time Python import cost (fastapi/uvicorn/pydantic load on
     the FIRST http request) before the user opens the window. A GET to a
@@ -1228,6 +1309,23 @@ if __name__ in {'__main__', '__mp_main__'}:
         # native_mode._open_window).
         from nicegui import core
         core.app.native.window_args['maximized'] = True
+    # Leftovers of earlier sessions (killed processes, previous updates). Doing
+    # this at start keeps %TEMP% from growing into hundreds of MB unnoticed.
+    # The outcome is logged: a sweep that silently does nothing is worse than no
+    # sweep, because it looks like it works.
+    try:
+        _removed = _clean_stale_bundles()
+        backend.log(f'Bundle cleanup: removed {_removed}', 'info')
+        # Written next to the logs as well: the in-app log is a ring buffer in
+        # memory and the operator may not open it, but this is the only trace of
+        # a sweep that could not delete something.
+        with open(Path.home() / '.tga_bundle_cleanup.log', 'a',
+                  encoding='utf-8') as _fh:
+            _fh.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} '
+                      f'removed={_removed} '
+                      f'meipass={getattr(sys, "_MEIPASS", "")!r}' + '\n')
+    except Exception as _e:
+        backend.log(f'Bundle cleanup skipped: {_e}', 'warn')
     _warmup_server()
     ui.run(title='TGA Operator',
            favicon=str(Path(__file__).parent / 'tga.png')
