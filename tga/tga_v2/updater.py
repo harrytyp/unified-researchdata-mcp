@@ -194,13 +194,52 @@ def _swap_script(target: Path, new_exe: Path, pid: int) -> Path:
     return script
 
 
+def _relaunch_helper() -> Path | None:
+    """Path of update_relaunch.py: beside the EXE, or bundled as a data file."""
+    override = os.environ.get('TGA_RELAUNCH_HELPER', '').strip()
+    if override and Path(override).is_file():
+        return Path(override)
+    here = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) \
+        else Path(__file__).resolve().parent
+    for candidate in (here / 'update_relaunch.py',
+                      Path(getattr(sys, '_MEIPASS', '')) / 'update_relaunch.py'):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def install(new_exe: Path, target: Path | None = None) -> Path:
-    """Stage the swap and start it detached. Returns the script path."""
+    """Stage the swap and start it detached. Returns the log path.
+
+    What changed and why: this used to write a .cmd that did `start "" app.exe`
+    and deleted itself. The PyInstaller bootloader validates its parent process
+    on start, and that parent was a cmd that was already gone - the update then
+    died with "security validation failure: failed to obtain executable path for
+    parent process" and left the unpacked directory behind.
+
+    The helper now IS this executable (main.py dispatches on --relaunch before
+    any UI starts), so it stays alive as the parent for the whole session of the
+    new build, and its own path equals the new build's path - which is exactly
+    what the bootloader compares.
+    """
     target = Path(target or frozen_exe() or '')
     if not target or not target.exists():
         raise RuntimeError('not a packaged EXE - nothing to replace')
-    script = _swap_script(target, Path(new_exe), os.getpid())
-    creationflags = 0x00000008 | 0x08000000  # DETACHED_PROCESS | CREATE_NO_WINDOW
-    subprocess.Popen(['cmd', '/c', str(script)], creationflags=creationflags,
-                     close_fds=True, cwd=str(script.parent))
-    return script
+    pid = os.getpid()
+    log_path = Path(tempfile.gettempdir()) / f'tga_update_{pid}.log'
+    created_detached = 0x00000008 | 0x08000000   # DETACHED_PROCESS | CREATE_NO_WINDOW
+
+    if getattr(sys, 'frozen', False):
+        # The EXE relaunches itself in helper mode. No python needed on the PC.
+        argv = [str(target), '--relaunch', str(target), str(new_exe),
+                str(pid), str(log_path)]
+    else:
+        helper = _relaunch_helper()
+        if helper is None:
+            raise RuntimeError('update helper (update_relaunch.py) not found - '
+                               'cannot stage the relaunch')
+        argv = [sys.executable, str(helper), str(target), str(new_exe),
+                str(pid), str(log_path)]
+    subprocess.Popen(argv, creationflags=created_detached, close_fds=True,
+                     cwd=str(target.parent))
+    return log_path

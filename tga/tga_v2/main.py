@@ -8,6 +8,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+# ── Update helper mode ────────────────────────────────────────
+# The EXE relaunches ITSELF to install an update. PyInstaller's onefile
+# bootloader validates the parent process on start, so this process has to stay
+# alive for the whole session of the new build - a cmd script that ends at once
+# made the new build die with "security validation failure: failed to obtain
+# executable path for parent process" and left the unpacked directory behind.
+# This dispatch happens before any UI import, so helper mode costs a second.
+if '--relaunch' in sys.argv:
+    import update_relaunch
+
+    _i = sys.argv.index('--relaunch')
+    raise SystemExit(update_relaunch.main(['update_relaunch'] + sys.argv[_i + 1:]))
+
 from nicegui import ui, run
 
 from backend import (Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS,
@@ -1217,6 +1230,8 @@ if __name__ in {'__main__', '__mp_main__'}:
         core.app.native.window_args['maximized'] = True
     _warmup_server()
     ui.run(title='TGA Operator',
+           favicon=str(Path(__file__).parent / 'tga.png')
+           if (Path(__file__).parent / 'tga.png').is_file() else None,
            dark=backend.config.get('dark_mode', False),
            native=native,
            port=int(os.environ.get('TGA_PORT', '8080')),
