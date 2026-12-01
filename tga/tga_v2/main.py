@@ -350,9 +350,32 @@ def redraw_all():
         build_detail_body(refs['detail_uid'])
     update_action_bar()
 
+
+def redraw_if_not_searching():
+    """Rebuild, but keep the typed search and its focus.
+
+    The auto-refresh fires every 30 s. Rebuilding the board recreates the search
+    field, so a rebuild that lands while someone is typing wipes the query and
+    the caret - the operator types, looks away, and his search is gone. Only the
+    column bodies are redrawn in that case; the search field and its counter stay
+    where they are.
+    """
+    import ui_board
+    if not ui_board.search_active():
+        redraw_all()
+        return
+    for fn in (ui_board.refresh_open_columns,):
+        try:
+            fn(backend)
+        except Exception as e:
+            print(f'[redraw] {type(e).__name__}: {e}', flush=True)
+    if refs.get('detail_uid') is not None:
+        pass          # the detail panel is not being typed into; leave it stable
+    update_action_bar()
+
 # ── Refresh (io_bound so the UI never freezes) ─────────────────
 
-async def do_refresh():
+async def do_refresh(manual: bool = True):
     try:
         if 'sync_box' in refs:
             refs['sync_box'].clear()
@@ -364,12 +387,26 @@ async def do_refresh():
         if rows is None:
             ui.notify('Refresh lieferte keine Daten', type='warning')
             return
-        ui.notify(f'{len(rows)} TGA Uploads', type='positive')
-        redraw_all()
+        # No toast on an automatic tick: every 30 s a green box saying "3 TGA
+        # Uploads" is noise on a lab screen. Manual refresh keeps it.
+        if manual:
+            ui.notify(f'{len(rows)} TGA Uploads', type='positive')
+        redraw_if_not_searching()
     except RuntimeError as e:
         # client deleted (page closed/reloaded) — timers must not crash
         if 'deleted' not in str(e):
             raise
+    except Exception as e:
+        # A background timer must never take the app down. The auto-refresh runs
+        # every 30 s whether or not anyone is looking; one unexpected error in
+        # the rebuild (a closed tab, a half-built element) used to escape as an
+        # ASGI exception and left the server answering nothing at all - the page
+        # froze and only a restart brought it back.
+        print(f'[refresh] {type(e).__name__}: {e}', flush=True)
+        try:
+            ui.notify(f'Refresh failed: {e}', type='warning')
+        except Exception:
+            pass
 
 # ── Board ──────────────────────────────────────────────────────
 
@@ -1335,18 +1372,38 @@ def index():
     # Lock the page height so only the board columns scroll internally
     ui.query('body').classes('overflow-hidden h-screen')
     ui.query('.q-page').classes('h-screen overflow-hidden')
-    ui.timer(30.0, do_refresh)
-    ui.timer(float(backend.config.get('poll_interval', 15)), watcher_tick)
+    ui.timer(30.0, lambda: do_refresh(manual=False))
+    ui.timer(float(backend.config.get('poll_interval', 15)), watcher_tick_async)
 
-def watcher_tick():
+async def watcher_tick_async():
+    """Watcher pass off the event loop.
+
+    watcher_tick() scans directories and uploads files - blocking I/O for
+    potentially seconds, so it runs via run.io_bound. The board rebuild that
+    used to follow (redraw_all) was the bigger problem: rebuilding every card
+    in every column is pure Python/UI work ON the loop. Measured: with both
+    timers active a plain GET / took 3-34 s instead of 23 ms, the event loop
+    stalled in 8.5 s blocks, and the WebSocket handshake needed 7-18 s - so the
+    browser never connected reliably and typing/dragging was lost. A watcher
+    pass that finds nothing new has nothing to redraw; when it does find
+    something, only the log panel and the affected columns change.
+    """
     try:
-        backend.watcher_tick()
-        build_log_body()
-        redraw_all()
+        changed = await run.io_bound(backend.watcher_tick)
     except RuntimeError as e:
-        # client deleted (page closed/reloaded) — timers must not crash
         if 'deleted' not in str(e):
             raise
+        return
+    except Exception as e:
+        print(f'[watcher] {type(e).__name__}: {e}', flush=True)
+        return
+    try:
+        build_log_body()
+        changed = bool(changed)
+        if changed:
+            redraw_if_not_searching()
+    except RuntimeError:
+        pass          # client gone between the two steps
 
 def connect():
     # Debug mode: demo data (FakeClient), no network, no PAT needed.
@@ -1354,7 +1411,13 @@ def connect():
     if backend.config.get('debug_mode') or os.environ.get('TGA_FAKE_CLIENT') == '1':
         from fake_client import FakeClient
         backend.client = FakeClient()
-        backend.refresh()
+        # NEVER call backend.refresh() here: connect() runs inside the page
+        # build, i.e. on the event loop. refresh() does blocking HTTP, so the
+        # loop stopped for its whole duration - measured: a WebSocket handshake
+        # took 18 s instead of 5 ms, so the browser never finished connecting
+        # and every server roundtrip (typing into the search field, drag &
+        # drop, checkbox clicks) was silently lost. The data load is already
+        # scheduled right after the UI exists (ui.timer(0.5, do_refresh)).
         redraw_all()
         ui.notify('Demo-Modus (FakeClient) aktiv', type='info')
         return
@@ -1365,11 +1428,11 @@ def connect():
                   type='warning')
         return
     backend.client = NomadClient(url, pat, verify=backend.config.get('verify_ssl', False))
-    ok, msg = backend.client.check_health()
-    if ok:
-        ui.notify('Verbunden mit NOMAD', type='positive')
-    else:
-        ui.notify(f'Verbindung fehlgeschlagen: {msg}', type='negative')
+    # No check_health() here: it is blocking HTTP on the event loop, and this
+    # runs while the page is still being built. Measured: the WebSocket
+    # handshake took 18 s instead of 5 ms, the browser gave up and every
+    # server roundtrip was lost (search field dead, drag & drop dead).
+    # do_refresh() reports the connection state anyway, off the loop.
 
 
 def _clean_stale_bundles(max_age_hours: float = 24) -> int:
@@ -1506,4 +1569,5 @@ if __name__ in {'__main__', '__mp_main__'}:
            dark=backend.config.get('dark_mode', False),
            native=native,
            port=int(os.environ.get('TGA_PORT', '8080')),
+           host=os.environ.get('TGA_HOST', '0.0.0.0'),
            reload=False)

@@ -667,33 +667,119 @@ def mark_ack_error(flag: bool = True):
         pass
 
 
+def show_field_error(field: str, message: str):
+    """Put a validation message next to the field it belongs to.
+
+    A toast in the corner names the problem but not the field, and it is gone
+    after a few seconds. The label sits directly under the input, carries
+    aria-invalid on the control and is announced once through the page's single
+    polite live region (see announce_errors) - not on every keystroke.
+    """
+    ref = unit_refs.get(f'{field}_error')
+    inp = unit_refs.get(field)
+    # The ids are set explicitly via .props('id=...'); .html_id would hand back
+    # NiceGUI's internal id (c130), which points at nothing in the page.
+    err_id = f'tga-{field}-error'
+    hint_id = {'sample_name': 'tga-name-hint',
+               'requester_email': 'tga-email-hint'}.get(field)
+    if ref is not None:
+        try:
+            ref.set_text(message)
+        except Exception:
+            pass
+    if inp is not None:
+        try:
+            if message:
+                inp.props('error')
+                # aria-invalid must be set at the same moment the visual state
+                # changes, otherwise screen readers announce it before the user
+                # has done anything with the field.
+                inp.props('aria-invalid=true')
+                inp.props(f'aria-describedby={err_id}')
+            else:
+                inp.props(remove='error')
+                # Back to the help text, not "no description": the field keeps
+                # its explanation, and aria-invalid is never left unset (Firefox
+                # and Safari report an empty required field as invalid on load).
+                inp.props('aria-invalid=false')
+                if hint_id:
+                    inp.props(f'aria-describedby={hint_id}')
+        except Exception:
+            pass
+
+
+def announce_errors(errs: list):
+    """Announce the whole error list once, politely, and route focus.
+
+    One role=status region for the page instead of one toast per problem: the
+    operator (and a screen reader) gets the complete list in reading order.
+    """
+    box = rules_refs.get('error_summary')
+    if box is not None:
+        try:
+            box.clear()
+            with box:
+                if errs:
+                    with ui.element('div').classes('tga-errors') \
+                            .props('role=status aria-live=polite aria-atomic=true'):
+                        ui.icon('error_outline').classes('tga-errors-icon')
+                        with ui.column().classes('gap-0'):
+                            ui.label('This request cannot be sent yet:').classes(
+                                'tga-errors-title')
+                            for e in errs:
+                                ui.label(f'· {e}').classes('tga-errors-item')
+        except Exception:
+            pass
+    try:
+        # Native validation moves focus to the first invalid control by itself;
+        # this form validates in Python, so it has to move it.
+        ui.run_javascript(
+            "setTimeout(() => {"
+            "  const el = document.querySelector('[aria-invalid=\"true\"]');"
+            "  if (el) { const i = el.querySelector('input,textarea,select') || el;"
+            "             i.focus({preventScroll: false}); }"
+            "}, 60);")
+    except Exception:
+        pass
+
+
 def validate() -> list:
+    """Return the blocking problems as (field, message) pairs.
+
+    The field name matters: submit() puts the message under that control and
+    moves focus to it. A bare list of strings forced the requester to hunt for
+    the field a toast was talking about.
+    """
     errs = []
     form = get_form()
     if not form['sample_name'].strip():
-        errs.append('Please enter a sample name.')
+        errs.append(('sample_name', 'Please enter a sample name.'))
     email = (form.get('requester_email') or '').strip()
     if not email:
-        errs.append('Please enter the email address the result should go to.')
+        errs.append(('requester_email',
+                     'Please enter the email address the result should go to.'))
     elif '@' not in email or '.' not in email.split('@')[-1]:
-        errs.append('That does not look like an email address.')
+        errs.append(('requester_email',
+                     'That does not look like an email address.'))
     # Keine Massenpruefung mehr: der Operator wiegt die Probe, das Geraet
     # protokolliert sie. Der Tiegel folgt aus der Probe (build_archive).
     if not form.get('rules_ack'):
-        errs.append('Please confirm that your sample fulfils the sample requirements.')
+        errs.append(('rules_ack',
+                     'Please confirm that your sample fulfils the sample requirements.'))
     reasons = consultation_reasons()
     if reasons and not form.get('consulted'):
-        errs.append('This request needs a consultation first (' + '; '.join(reasons)
-                    + f'): please confirm that you have contacted {CONTACTS}.')
+        errs.append(('consulted',
+                     'This request needs a consultation first (' + '; '.join(reasons)
+                     + f'): please confirm that you have contacted {CONTACTS}.'))
     segs = get_segments()
     if not segs:
-        errs.append('At least one temperature segment is required.')
+        errs.append(('segments', 'At least one temperature segment is required.'))
     # Same validator the .tprc builder uses. The form used to carry its own copy
     # of these rules, so a request could pass here and be rejected on the server
     # (or the other way round). One source of truth: if it would not build, the
     # request must not be submitted.
     for problem in preflight_segments(segs):
-        errs.append(problem)
+        errs.append(('segments', problem))
     return errs
 
 
@@ -765,13 +851,21 @@ async def submit():
     from nicegui import run
     errs = validate()
     if errs:
+        # Clear the previous round, then show every problem once: per-field
+        # messages (visual + aria-invalid) and a single live region for the
+        # whole list, with focus moved to the first invalid control.
+        for field in ('sample_name', 'requester_email'):
+            show_field_error(field, '')
+        for field, message in errs:
+            if field in ('sample_name', 'requester_email'):
+                show_field_error(field, message)
         # the required sample-rules checkbox has to be *visible* as the
         # culprit, not just a toast that fades away
-        mark_ack_error(not bool(get_form().get('rules_ack')))
-        for e in errs:
-            ui.notify(e, type='negative')
+        mark_ack_error(any(f == 'rules_ack' for f, _ in errs))
+        announce_errors([msg for _, msg in errs])
         return
     mark_ack_error(False)
+    announce_errors([])
     tok = await fresh_token()
     if not tok:
         ui.notify('Not logged in. Please sign in to NOMAD first.', type='negative')
@@ -1200,10 +1294,25 @@ def index(request: Request):
                         ui.label(text).classes('tga-rules-text')
             with ui.row().classes('w-full gap-4 mt-1'):
                 with ui.column().classes('gap-1 flex-1'):
-                    ui.label('Sample name *').classes('tga-label')
-                    ui.input(value=get_form()['sample_name'],
-                             on_change=lambda e: on_sample_name_change(e.value)) \
-                        .props('outlined dense').classes('w-full')
+                    name_lbl = ui.label('Sample name *').classes('tga-label')
+
+                    def _on_name(value):
+                        on_sample_name_change(value)
+                        show_field_error('sample_name', '')
+
+                    name_in = ui.input(value=get_form()['sample_name'],
+                                       on_change=lambda e: _on_name(e.value)) \
+                        .props('outlined dense autocomplete=off autocorrect=off '
+                               'spellcheck=false aria-describedby=tga-name-hint') \
+                        .classes('w-full')
+                    # Associate the visible heading with the control (label for=id).
+                    name_lbl.props(f'for={name_in.html_id}')
+                    unit_refs['sample_name_error'] = ui.label('').classes(
+                        'tga-field-error').props('id=tga-name-error')
+                    unit_refs['name_hint'] = ui.label(
+                        'This name becomes the entry title in NOMAD and the file '
+                        'name in TRIOS - make it recognisable later.').classes(
+                        'tga-hint').props('id=tga-name-hint')
             # Kein Massenfeld und keine Tiegelauswahl mehr: der Operator wiegt
             # die Probe, das Geraet protokolliert die Masse, und der Tiegel
             # folgt aus der Probe (Platinum, bei metallic Alumina).
@@ -1302,14 +1411,36 @@ def index(request: Request):
             # NOMAD's own user record does not carry an address here - without
             # this the requester cannot be reached when the measurement is done.
             with ui.column().classes('gap-1 w-full mt-1'):
-                ui.label('Your email *').classes('tga-label')
+                # A real <label for=...> instead of a styled <div>: the inputs
+                # carried a visible heading nobody could click, and a screen
+                # reader announced the field as unlabelled. `for` + `id` also
+                # lets a click/focus on the label reach the input.
+                email_lbl = ui.label('Your email *').classes('tga-label')
+
+                def _on_email(value, _=None):
+                    # Clearing the message on input is what the guidance asks
+                    # for: announce on submit/blur, remove as soon as the field
+                    # is being corrected - no error shouting while typing.
+                    get_form().update(requester_email=(value or '').strip())
+                    show_field_error('requester_email', '')
+
                 unit_refs['requester_email'] = ui.input(
                     value=get_form()['requester_email'],
-                    on_change=lambda e: get_form().update(
-                        requester_email=(e.value or '').strip())) \
-                    .props('outlined dense').classes('w-full')
-                ui.label('Taken from your NOMAD login - change it if the result should '
-                         'go somewhere else.').classes('tga-hint')
+                    on_change=lambda e: _on_email(e.value)) \
+                    .props('outlined dense type=email autocomplete=email '
+                           'inputmode=email autocapitalize=none autocorrect=off '
+                           'spellcheck=false aria-describedby=tga-email-hint') \
+                    .classes('w-full')
+                email_lbl.props(f'for={unit_refs["requester_email"].html_id}')
+                # Error slot: filled by submit() and announced once through the
+                # page's single polite live region. HTML5 `required` on its own
+                # would announce "invalid entry" the moment the user tabs in,
+                # before they typed anything.
+                unit_refs['requester_email_error'] = ui.label('').classes(
+                    'tga-field-error').props('id=tga-email-error')
+                unit_refs['email_hint'] = ui.label(
+                    'Taken from your NOMAD login - change it if the result should '
+                    'go somewhere else.').classes('tga-hint').props('id=tga-email-hint')
                 # Optional und bewusst nicht vorab angehakt: eine Zustimmung muss
                 # man geben, nicht wegnehmen.
                 ui.checkbox('Inform me by email when the results are ready',
@@ -1344,6 +1475,9 @@ def index(request: Request):
         # (metallic sample, MS coupling, run above a day). validate() requires
         # its checkbox in exactly those cases.
         rules_refs['consult'] = ui.column().classes('w-full')
+
+        # One live region for the whole error list (filled by announce_errors).
+        rules_refs['error_summary'] = ui.column().classes('w-full')
 
         # Submit
         with ui.row().classes('w-full items-center gap-4 py-4'):

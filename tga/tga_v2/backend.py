@@ -375,6 +375,11 @@ class Backend:
         self.log_lines = []          # [(ts, tag, msg)] for the UI log
         self.watcher_running = False
         self.last_scan = None
+        # Files seen by the previous watcher pass, used to tell the caller whether
+        # anything changed (and a redraw is worth it). It was only ever assigned,
+        # never initialised, so the very first compare hit AttributeError and the
+        # whole pass died - silently, from a timer.
+        self._seen_files: set = set()
         self.on_log = None           # callback(ts, tag, msg) — set by UI
         # Trigger timings. Attributes, not constants, so a test can drive the
         # thread synchronously without waiting 5 real seconds (WP-ROBUST).
@@ -1730,7 +1735,10 @@ class Backend:
             self.log(f'Auto-download error: {e}', 'err')
         export_dir = Path(self.config.get('trios_export_dir', ''))
         if not export_dir.exists():
-            return
+            # Explicit False: the caller uses the value to decide whether the board
+            # needs a redraw. A bare `return` gave None, which read as "same as
+            # before" only by accident.
+            return False
         current = set(f.name for f in export_dir.glob('*.tri')) | \
                   set(f.name for f in export_dir.glob('*.xlsx')) | \
                   set(f.name for f in export_dir.glob('*.json'))
@@ -1788,5 +1796,10 @@ class Backend:
                 self.log(f'Queue: {done} done, {retrying} waiting, {failed} gave up', 'info')
         except Exception as e:
             self.log(f'Queue retry error: {e}', 'err')
+        # Did this pass change anything the board shows? The caller uses this to
+        # decide whether a full redraw is needed - rebuilding every card on every
+        # idle tick was what stalled the event loop for seconds.
+        changed = bool(queued) or (current != self._seen_files)
         self._seen_files = current
+        return changed
 

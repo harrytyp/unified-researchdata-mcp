@@ -202,6 +202,36 @@ body.body--light .tga-rules-warn { color: #b91c1c !important; }
 /* small live hint under a field (mass limit, estimated run time) */
 .tga-hint { font-size: 0.72rem; line-height: 1.3; color: #8a8f98; }
 body.body--light .tga-hint { color: #6b7280; }
+
+/* ── Validation feedback ──
+   A message under its own field plus one summary for the page. Both carry a
+   non-colour cue (icon + wording) because colour alone is not perceivable to
+   everyone. */
+.tga-field-error {
+    font-size: 0.76rem; line-height: 1.35; color: #fca5a5;
+    margin-top: -0.15rem;
+}
+body.body--light .tga-field-error { color: #b91c1c; }
+.tga-field-error:empty { display: none; }
+.tga-errors {
+    display: flex; align-items: flex-start; gap: 0.6rem; width: 100%;
+    box-sizing: border-box; margin-top: 0.35rem; padding: 0.75rem 0.9rem;
+    border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 0.6rem;
+    background: rgba(239, 68, 68, 0.09);
+}
+body.body--light .tga-errors {
+    border-color: rgba(185, 28, 28, 0.4); background: rgba(254, 226, 226, 0.7);
+}
+.tga-errors-icon { color: #f87171; font-size: 1.15rem; margin-top: 0.1rem; }
+body.body--light .tga-errors-icon { color: #b91c1c; }
+.tga-errors-title {
+    font-size: 0.85rem; font-weight: 600; color: #fecaca;
+}
+body.body--light .tga-errors-title { color: #7f1d1d; }
+.tga-errors-item {
+    font-size: 0.82rem; line-height: 1.45; color: #fca5a5;
+}
+body.body--light .tga-errors-item { color: #991b1b; }
 /* consultation gate: filled only when the request needs one */
 .tga-consult {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.3rem;

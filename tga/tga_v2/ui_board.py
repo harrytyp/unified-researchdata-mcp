@@ -18,6 +18,13 @@ on_redraw = None            # fn() — full rebuild (slot field, keyboard shortc
 # ein redraw_all() nach Refresh/Kommentar/Statuswechsel den Filter NICHT
 # wegwirft - sonst muesste der Operator nach jedem Sync neu suchen.
 _measured_filter = ''
+# Offene Spalten-Bodies und die Widgets der Measured-Spalte. Der Auto-Refresh
+# zeichnet nur diese neu, damit ein laufender Suchbegriff nicht verloren geht.
+_column_bodies: dict = {}
+_measured_cards: dict = {}
+_measured_info: dict = {}
+# True, solange der Cursor im Suchfeld steht.
+_search_focus = False
 # Aktive Spalte: die Spalte, in der zuletzt ausgewaehlt wurde. Ctrl+A markiert
 # genau deren sichtbare Karten.
 _active_column = None
@@ -68,17 +75,67 @@ def measured_rows(backend: Backend):
 
 
 def matches_filter(backend: Backend, r: dict, needle: str) -> bool:
-    """Suche in Sample-Name, Slot und kurzer Sample-ID (live, case-insensitive)."""
-    needle = (needle or '').strip().lower()
-    if not needle:
+    """Search across everything a card carries, not just the title.
+
+    The operator looks for a measurement by whatever he remembers: the sample
+    name, the pan he pulled it from, the short id on the crucible, the procedure,
+    who dropped it off, when it ran - or something the requester wrote in the
+    comments. Restricting this to the title alone meant a sample could not be
+    found by the very information printed on its crucible.
+
+    Case-insensitive substring match over all of it; several words must ALL match
+    (so "probe 03" narrows instead of widening).
+    """
+    raw = (needle or '').strip().lower()
+    if not raw:
         return True
+    words = [w for w in raw.split() if w]
     slot = backend.slot_for(r['upload_id']) or ''
-    hay = ' '.join((str(r.get('sample') or '').lower(),
-                    str(r.get('name') or '').lower(),
-                    slot.lower(), f'#{slot}'.lower(),
-                    sample_id(r['upload_id']).lower(),
-                    str(r['upload_id']).lower()))
-    return needle in hay
+    parts = [
+        str(r.get('sample') or ''),
+        str(r.get('name') or ''),
+        str(r.get('procedure') or ''),
+        str(r.get('author') or ''),
+        str(r.get('created') or ''),
+        str(r.get('comments') or ''),          # what the requester wrote
+        str(r.get('upload_id') or ''),
+        sample_id(r['upload_id']),
+        slot, f'#{slot}' if slot else '',
+        STATUS_LABELS.get(backend.display_status(r['upload_id'], r.get('has_result')),
+                          '') if hasattr(backend, 'display_status') else '',
+        'metallic' if r.get('metallic') else '',
+        'ms mass-spec' if r.get('ms_coupling') else '',
+        'result' if r.get('has_result') else '',
+        ' '.join(str(s.get('type') or '') for s in (r.get('segments') or [])
+                 if isinstance(s, dict)),
+    ]
+    hay = ' '.join(p for p in parts if p).lower()
+    return all(w in hay for w in words)
+
+
+def search_active() -> bool:
+    """Is somebody filtering or typing in a search field right now?
+
+    The auto-refresh must not rebuild the board while this is true: the rebuild
+    recreates the input, so the query and the caret disappear mid-typing.
+    """
+    return _search_focus
+
+
+def refresh_open_columns(backend: Backend) -> None:
+    """Redraw only the column bodies, leaving the search field untouched."""
+    for status, body in list(_column_bodies.items()):
+        try:
+            if status == 'measured':
+                info = _measured_info.get(status)
+                box = _measured_cards.get(status)
+                if box is not None and info is not None:
+                    render_measured(backend, box, info)
+            else:
+                build_column_body(backend, status, body)
+        except Exception as e:
+            print(f'[refresh_open_columns] {status}: {type(e).__name__}: {e}',
+                  flush=True)
 
 
 def filter_measured(backend: Backend, rows, needle: str):
@@ -168,21 +225,39 @@ def build_board(backend: Backend, container: ui.column):
                         # whole board is not (otherwise the search field loses
                         # focus on every keystroke).
                         with ui.row().classes('items-center gap-2 w-full px-1'):
-                            search_in = ui.input(placeholder=_('measured_search')) \
+                            search_in = ui.input(
+                                placeholder=_('measured_search'),
+                                # Re-created on every redraw, so it has to carry
+                                # the current filter - otherwise a refresh wipes
+                                # what the operator typed while the list stays
+                                # filtered, and the two disagree.
+                                value=_measured_filter) \
                                 .props('dense outlined clearable icon=search') \
-                                .classes('w-full tga-measured-search')
+                                .classes('w-full tga-measured-search tga-search-input')
                         info_label = ui.label('').classes(
                             'text-xs text-grey-6 tga-sub px-1 tga-measured-info')
                     with ui.scroll_area().classes('h-[calc(100vh-260px)] w-full'):
                         with ui.column().classes('gap-2 w-full') as col_body:
                             if status == 'measured':
                                 with ui.column().classes('gap-2 w-full') as cards_box:
+                                    _column_bodies['measured'] = col_body
+                                    _measured_cards['measured'] = cards_box
+                                    _measured_info['measured'] = info_label
                                     render_measured(backend, cards_box, info_label,
                                                     height_ref=(cards_box, info_label))
+                                # on_value_change fires per keystroke (measured in
+                                # a minimal NiceGUI page: one call with the whole
+                                # text). The native input event does NOT reach the
+                                # server from a Quasar q-input - attaching there
+                                # made typing a silent no-op, the opposite of the
+                                # intent. Keep the model binding.
+                                search_in.on('focus', lambda e: _set_search_focus(True))
+                                search_in.on('blur', lambda e: _set_search_focus(False))
                                 search_in.on_value_change(
                                     lambda e: set_measured_filter(
                                         backend, e.value, cards_box, info_label))
                             else:
+                                _column_bodies[status] = col_body
                                 build_column_body(backend, status, col_body)
                     # Drop target on BOTH the column background AND the cards
                     # container: a human drop often lands on a card inside the
@@ -191,6 +266,11 @@ def build_board(backend: Backend, container: ui.column):
                     # reported "needs a reload to show the move").
                     make_column_drop_target(backend, status, col_outer)
                     make_column_drop_target(backend, status, col_body)
+
+
+def _set_search_focus(value: bool) -> None:
+    global _search_focus
+    _search_focus = bool(value)
 
 
 def set_measured_filter(backend: Backend, value, cards_box, info_label):
@@ -330,9 +410,23 @@ def make_card(backend: Backend, r: dict, parent=None):
             # is never invoked (NiceGUI contract).
             card.on('dragstart', lambda e: None,
                     js_handler='(e) => { e.dataTransfer.setData("text/plain", "%s"); '
-                               'e.dataTransfer.effectAllowed = "move"; emit(e); }' % uid)
+                               'e.dataTransfer.effectAllowed = "move"; '
+                               # Dim the card for the length of the drag: without a
+                               # visual difference a drag looks like nothing is
+                               # happening until the drop.
+                               'document.querySelectorAll(".tga-dragging")'
+                               '.forEach(n => n.classList.remove("tga-dragging")); '
+                               'e.currentTarget.classList.add("tga-dragging"); '
+                               'emit(e); }' % uid)
             card.on('dragend', lambda e: None,
-                    js_handler='(e) => { emit(e); }')
+                    js_handler='(e) => { '
+                               # Clean up BOTH marks: the dragged card and the
+                               # column ring. A class left behind after a failed
+                               # drop keeps the board looking "mid-drag".
+                               'e.currentTarget.classList.remove("tga-dragging"); '
+                               'document.querySelectorAll(".tga-drop-active")'
+                               '.forEach(n => n.classList.remove("tga-drop-active")); '
+                               'emit(e); }')
             with ui.row().classes('items-center gap-1 w-full min-w-0'):
                 ui.element('div').classes(
                     f'w-1.5 self-stretch rounded bg-{color}-400')
@@ -484,9 +578,28 @@ def make_column_drop_target(backend: Backend, status: str, col_body):
         set_active_column(status)
         handle_column_drop(backend, status, uid)
 
+    # Ring the column the pointer is over, so the drop target is visible BEFORE
+    # the drop (the guidance: "communicate where it will be dropped"). dragenter/
+    # dragleave on the column itself, one mark at a time.
+    col_body.on('dragenter', lambda: None,
+                js_handler='(e) => { '
+                           'document.querySelectorAll(".tga-drop-active")'
+                           '.forEach(n => n.classList.remove("tga-drop-active")); '
+                           'const c = e.currentTarget.closest(".tga-col"); '
+                           'if (c) c.classList.add("tga-drop-active"); }')
+    col_body.on('dragleave', lambda: None,
+                js_handler='(e) => { '
+                           # Only clear when the pointer really left the column,
+                           # not when it crossed into a child card.
+                           'const c = e.currentTarget.closest(".tga-col"); '
+                           'if (c && !c.contains(e.relatedTarget)) '
+                           '  c.classList.remove("tga-drop-active"); }')
     col_body.on('dragover.prevent', lambda: None)
     col_body.on('drop.prevent', _on_drop,
-                js_handler='(e) => emit({ uid: e.dataTransfer.getData("text/plain") })')
+                js_handler='(e) => { '
+                           'document.querySelectorAll(".tga-drop-active")'
+                           '.forEach(n => n.classList.remove("tga-drop-active")); '
+                           'emit({ uid: e.dataTransfer.getData("text/plain") }); }')
 
 
 def handle_column_drop(backend: Backend, status: str, uid: str | None = None):

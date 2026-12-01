@@ -92,6 +92,36 @@ body.body--dark .q-field__label {
 .tga-col * {
     max-width: 100%;
 }
+
+/* ── Drag & drop feedback ──
+ * A drag with no visible target leaves the operator guessing whether the drop
+ * will land: the column he is hovering gets a ring, the card being dragged
+ * dims, and both snap back instantly (no animation) so the state reads as
+ * "now", not "a moment ago". Ring + dimming are non-colour cues on top of the
+ * ring colour, so this also works for colour-blind operators. */
+.tga-col.tga-drop-active {
+    outline: 2px dashed var(--q-primary, #5e6ad2);
+    outline-offset: 2px;
+    background-color: rgba(94, 106, 210, 0.08) !important;
+}
+.tga-card.tga-dragging {
+    opacity: 0.45;
+    cursor: grabbing;
+}
+/* The drag handle keeps the grabbing cursor for the WHOLE drag: :active is
+ * lost the moment the pointer leaves the element, which made the cursor flicker
+ * back to grab mid-drag. */
+.tga-card.tga-dragging .tga-grip {
+    cursor: grabbing;
+}
+.tga-card {
+    touch-action: auto;   /* page scrolling must stay possible outside the grip */
+}
+.tga-grip {
+    cursor: grab;
+    touch-action: none;   /* only the small grip swallows touch scrolling */
+    user-select: none;
+}
 .tga-card {
     overflow-wrap: anywhere;
 }
