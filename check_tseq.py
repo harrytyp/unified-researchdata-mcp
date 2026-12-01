@@ -7,7 +7,7 @@ sys.path.insert(0, 'nomad/plugins')
 
 from tseq_builder import (build_tseq, parse_tseq, split_to_tprc, record_length,
                           HEADER_LEN, TRAILER_LEN)
-from tprc_builder import build_tprc, parse_tprc
+from tprc_builder import build_tprc, parse_tprc, _payload_start
 
 REF = 'C:/Users/go75bel/Downloads/sample.tseq'
 d = open(REF, 'rb').read()
@@ -196,6 +196,38 @@ for label, title, slot, segs in SHAPES:
     ok = parsed['sample_name'] == 'Sample' and len(types) == want
     checks.append((f'parses back: {label} ({want} segment(s))', ok,
                    f'got {len(types)} segments: {types}'))
+
+print('\n== the pan number reaches the name TRIOS shows ==')
+# TRIOS reads the method name from the title field AND from the .tri path
+# (measured on a real export: '<data dir>\<method>.tri'). Writing a placeholder
+# path there kept the pan number out of the list even though the title carried
+# it, which is exactly the bug this checks.
+import re as _re
+for slot, want in (('01', '01 - Ramp 600'), ('7', '07 - Ramp 600'),
+                   ('12', '12 - Ramp 600')):
+    data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
+                        'slot': slot,
+                        'segments': [{'type': 'ramp', 'end_temp': 600.0,
+                                      'rate': 10.0}]}])
+    rec = split_to_tprc(data)[0]
+    ps = _payload_start(rec)
+    title_len = rec[ps + 16]
+    title = rec[ps + 17:ps + 17 + title_len].decode('ascii', 'replace')
+    tri = [t.decode('ascii', 'replace')
+           for t in _re.findall(rb'[ -~]{6,}\.tri', rec)]
+    checks.append((f'slot {slot}: title carries the pan',
+                   title == want, f'title={title!r}'))
+    checks.append((f'slot {slot}: .tri path carries the same name',
+                   bool(tri) and want in tri[0], f'{tri[:1]}'))
+
+# No pan, no prefix, and the path must not invent one either.
+data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
+                    'segments': [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]}])
+rec = split_to_tprc(data)[0]
+ps = _payload_start(rec)
+title = rec[ps + 17:ps + 17 + rec[ps + 16]].decode('ascii', 'replace')
+checks.append(('no slot: title stays unprefixed', title == 'Ramp 600', title))
+
 
 print('\n== the parser sees every block, not just the second one ==')
 # The parser used to start looking for the first SGMT at a fixed offset of 88.

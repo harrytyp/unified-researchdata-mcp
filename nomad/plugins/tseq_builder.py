@@ -101,13 +101,38 @@ DEFAULT_TRI_PATH = b'H:\\16_TRIOS\\Data\\Data\\Default.tri'
 
 
 def _replace_tlv(rec: bytearray, old: bytes, new: bytes) -> bool:
-    """Replace one length-prefixed string (its own length byte included)."""
+    """Replace one length-prefixed string (its own length byte included).
+
+    The length byte is rewritten to len(new) and the record GROWS or SHRINKS by
+    the difference. An in-place splice is only correct while both strings happen
+    to be the same length - with a method name in the path they never are, and
+    an in-place write would leave the tails of the old string behind.
+    """
     marker = bytes([len(old)]) + old
     i = rec.find(marker)
     if i < 0:
         return False
+    if len(new) > 255:
+        raise ValueError('path longer than 255 bytes')
     rec[i:i + 1 + len(old)] = bytes([len(new)]) + new
     return True
+
+
+def _tri_path_for(data_dir: bytes, method: bytes) -> bytes:
+    """The .tri path TRIOS reads the method name from.
+
+    Measured on a real export (legacy/tprc-testoutputs/exp4955.tprc): the method
+    name appears TWICE - once in the title field at payload+16 and once inside
+    the .tri path as `<data dir>\\<method name>.tri`. TRIOS lists the path, so
+    writing a placeholder such as `Default.tri` there drops the name from the
+    list even though the title field carries it. Both have to say the same thing.
+    """
+    name = (method or b'').strip()
+    if not name:
+        name = b'Default'
+    # The method name is a filename here: strip the characters Windows refuses.
+    name = bytes(c for c in name if c not in b'\\/:*?"<>|')
+    return data_dir + b'\\' + name + b'.tri'
 
 
 def _set_paths(rec: bytearray, data_dir: bytes, tri_path: bytes) -> None:
@@ -121,9 +146,32 @@ def _set_paths(rec: bytearray, data_dir: bytes, tri_path: bytes) -> None:
         if len(value) > 255:
             raise ValueError('instrument path longer than 255 bytes')
     if not _replace_tlv(rec, OUR_TRI_PATH, tri_path):
-        raise ValueError('template does not contain the expected .tri path')
+        # A record whose title already went through TRIOS carries a different
+        # .tri path. Rewrite whatever .tri TLV is present instead of failing:
+        # the path is what TRIOS shows, so leaving the old one is the bug this
+        # exists to fix.
+        if not _rewrite_tri_tlv(rec, tri_path):
+            raise ValueError('template does not contain a .tri path')
     if not _replace_tlv(rec, OUR_DATA_DIR, data_dir):
         raise ValueError('template does not contain the expected data directory')
+
+
+def _rewrite_tri_tlv(rec: bytearray, tri_path: bytes) -> bool:
+    """Replace the first length-prefixed string that ends in '.tri'."""
+    i = 0
+    while True:
+        i = rec.find(b'.tri', i)
+        if i < 0:
+            return False
+        end = i + 4
+        # walk back to the length byte: the string starts right after it
+        for start in range(i, max(i - 256, -1), -1):
+            ln = rec[start - 1] if start > 0 else 0
+            if ln == end - start and start > 0:
+                rec[start - 1:end] = bytes([len(tri_path)]) + tri_path
+                return True
+        i = end
+
 
 
 def build_record(procedure: Dict, sequence: int = 1,
@@ -149,9 +197,16 @@ def build_record(procedure: Dict, sequence: int = 1,
     if len(rec) < OFF_SEQ + 1:
         raise ValueError('record too short to carry its identity')
 
-    _set_paths(rec,
-               procedure.get('data_dir') or data_dir or DEFAULT_DATA_DIR,
-               procedure.get('tri_path') or tri_path or DEFAULT_TRI_PATH)
+    # The title TRIOS shows lives in TWO places: the title field (written by
+    # build_tprc, carrying "NN - <name>") and the .tri path. Both must name the
+    # same method - writing a placeholder path there is why the pan number never
+    # appeared in the list.
+    from tprc_builder import with_slot
+    title = with_slot(params['procedure_name'], params.get('slot')).strip()
+    data_dir = (procedure.get('data_dir') or data_dir or DEFAULT_DATA_DIR)
+    tri_path = (procedure.get('tri_path') or tri_path
+                or _tri_path_for(data_dir, title.encode('ascii', errors='replace')))
+    _set_paths(rec, data_dir, tri_path)
 
     rec[OFF_UUID:OFF_UUID + 16] = uuid.uuid4().bytes_le
     rec[OFF_SEQ] = sequence & 0xFF

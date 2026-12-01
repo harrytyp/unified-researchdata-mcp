@@ -333,8 +333,9 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     # title field keep the historic marker search so nothing regresses.
     proc_name = params.get('procedure_name', '')
     slot = params.get('slot') or params.get('pan_number')
+    # Needed again at the end for the .tri path, so it lives outside the branch.
+    title = with_slot(proc_name or '', slot) if slot else (proc_name or '')
     if proc_name or slot:
-        title = with_slot(proc_name or '', slot) if slot else proc_name
         if not _patch_procedure_name(data, title):
             for marker in [b'LBAM', b'Ramp', b'Char', b'Mass', b'Isothermal']:
                 if _patch_tlv_string(data, marker, title):
@@ -380,7 +381,52 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
             if _patch_tlv_string(data, marker, gas):
                 break
 
+    # ── 6. The .tri path has to name the method, not a placeholder ──
+    # Measured on a real TRIOS export (legacy/tprc-testoutputs/exp4955.tprc):
+    # the method name appears in the title field AND in the .tri path as
+    # "<data dir>\<method>.tri". TRIOS lists the path, so the template's
+    # "Standard.tri" kept the pan number out of the list even though the title
+    # carried it. Whatever TRIOS shows must be the same in both places.
+    # The payload size at +0 counts from ps+4 to a fixed trailer, so replacing
+    # the path also changes it by exactly the length difference.
+    grew = _patch_tri_path(data, title)
+    if grew:
+        struct.pack_into('<I', data, _payload_start(data),
+                         struct.unpack_from('<I', data, _payload_start(data))[0] + grew)
+
     return bytes(data)
+
+
+def _patch_tri_path(data: bytearray, title: str) -> int:
+    """Rewrite the .tri path so it ends in "<title>.tri".
+
+    Keeps the data directory the template names (the instrument's own folder) and
+    only replaces the file name. Returns how many bytes the record grew, so the
+    payload size can follow - 0 when nothing was changed.
+    """
+    name = (title or '').strip()
+    if not name:
+        return 0
+    keep = bytes(c for c in name.encode('ascii', errors='replace')
+                 if c not in b'\\/:*?"<>|')
+    pos = data.find(b'.tri')
+    while pos >= 0:
+        end = pos + 4
+        for start in range(pos, max(pos - 260, -1), -1):
+            if start <= 0:
+                continue
+            ln = data[start - 1]
+            if ln == end - start:
+                old = bytes(data[start:end])
+                cut = old.rfind(b'\\')
+                prefix = old[:cut + 1] if cut >= 0 else b''
+                new = prefix + keep + b'.tri'
+                if len(new) > 255:
+                    return 0
+                data[start - 1:end] = bytes([len(new)]) + new
+                return len(new) - len(old)
+        pos = data.find(b'.tri', end)
+    return 0
 
 
 def parse_tprc(path: str) -> Dict:
