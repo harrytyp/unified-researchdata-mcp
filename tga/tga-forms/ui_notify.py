@@ -49,7 +49,7 @@ def register(*, get_user: Callable[[], Optional[dict]], get_token: Callable[[], 
              accent: str, css: str, title: str, open_login_js: str,
              nomad_api, state: Callable[[], dict], navigate,
              fresh_token=None, show_session_expired=None,
-             auth_poll_js: str = "") -> None:
+             auth_poll_js: str = "", identified=None) -> None:
     """Take over what the pages need from the form app (called once at startup).
 
     fresh_token and show_session_expired come from the form: it solved the stale
@@ -60,7 +60,9 @@ def register(*, get_user: Callable[[], Optional[dict]], get_token: Callable[[], 
     _api.update(get_user=get_user, get_token=get_token, accent=accent, css=css,
                 title=title, open_login_js=open_login_js, api=nomad_api,
                 state=state, navigate=navigate, fresh_token=fresh_token,
-                show_session_expired=show_session_expired, auth_poll_js=auth_poll_js)
+                show_session_expired=show_session_expired,
+                auth_poll_js=auth_poll_js,
+                identified=identified or _identified)
     _register_endpoints()
 
 
@@ -1169,6 +1171,46 @@ def _audit_panel(state: Dict[str, Any]) -> None:
 
 
 # ── endpoints: ELN download and the processing notification ─────────────────
+
+@ui.page("/operator-login")
+def page_operator_login(request: Request) -> None:
+    """Send the operator EXE its identity, without a PIN.
+
+    The EXE runs on localhost and cannot read NOMAD's cookie, so it cannot know
+    who is at the instrument. This page is on NOMAD's origin: it reads the
+    cookie, learns the user, mints a scoped token for exactly that user and
+    forwards it to 127.0.0.1 - see operator_login.py for why the token travels
+    in the URL fragment.
+    """
+    from fastapi.responses import HTMLResponse
+    import operator_login
+
+    token = _cookie_token(request)
+    if token:
+        _api["state"]()["auth"] = token
+
+    # The identity comes from NOMAD, not from decoding the cookie: the payload is
+    # unsigned, so anybody could write a name into it. whoami is also the only
+    # way a plain personal access token works - user_from_token cannot decode one.
+    import nomad_api
+    verified = None
+    if token:
+        try:
+            verified = nomad_api.whoami(token)
+        except Exception:
+            verified = None
+    if not verified:
+        # Nobody (recognisably) signed in: the usual sign-in card, then back here.
+        user = _api["get_user"]()
+        _head()
+        _header("Operator sign-in", user)
+        _needs_login(user, "The operator sign-in")
+        return
+
+    html = operator_login.start_page(token, request.query_params.get("port", "8080"),
+                                     verified=verified)
+    return HTMLResponse(html)
+
 
 def _cookie_token(request: Request) -> str:
     """The session token from the cookie, decoded.

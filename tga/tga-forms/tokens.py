@@ -35,6 +35,10 @@ import os
 
 # The same set the operator app needs; anything else only on explicit request.
 OPERATOR_SCOPES = [
+    # users:read is what /users/me needs - without it the operator sign-in cannot
+    # confirm who the browser cookie belongs to and would have to trust a
+    # client-side JWT payload that anybody can forge.
+    'users:read',
     'uploads:read',
     'uploads:write',
     'uploads:process',
@@ -106,7 +110,7 @@ def normalise_scopes(raw: Optional[str]) -> List[str]:
 
 def create_token(user_id: str, name: str, scopes: Optional[List[str]] = None,
                  expires_in_days: int = 365,
-                 description: str = '') -> Dict[str, Any]:
+                 description: str = '', rotate: bool = False) -> Dict[str, Any]:
     """Create one token and return it with its raw value (shown once).
 
     Returns ``{'ok': True, 'raw': ..., 'id': ..., 'name': ...}`` or
@@ -131,9 +135,20 @@ def create_token(user_id: str, name: str, scopes: Optional[List[str]] = None,
             return {'ok': False, 'reason': f"unknown scope(s): {', '.join(unknown)}"}
         # Two tokens with the same name are almost always a mistake (a double
         # click or a forgotten token) and make the list unreadable.
-        if col.find_one({'user_id': user_id, 'name': name, 'revoked': False}):
-            return {'ok': False,
-                    'reason': f'an active token named "{name}" already exists for this user'}
+        #
+        # rotate=True is the operator sign-in: the app stores the raw token and
+        # cannot remember an older one, so signing in again MUST replace it - the
+        # raw value of the old token is unrecoverable and revoking it costs
+        # nothing, while refusing would lock the operator out of their own app.
+        existing = col.find_one({'user_id': user_id, 'name': name, 'revoked': False})
+        if existing is not None:
+            if not rotate:
+                return {'ok': False,
+                        'reason': f'an active token named "{name}" already '
+                                  f'exists for this user'}
+            col.update_one({'_id': existing['_id']},
+                           {'$set': {'revoked': True,
+                                     'updated_at': _dt.datetime.now(_dt.timezone.utc)}})
         raw = PAT_PREFIX + secrets.token_urlsafe(32)
         now = _dt.datetime.now(_dt.timezone.utc)
         doc = {

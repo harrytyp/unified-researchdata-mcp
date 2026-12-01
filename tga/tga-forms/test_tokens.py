@@ -35,6 +35,10 @@ except ValueError as e:
     check('a typo is rejected', 'unknown scope' in str(e), str(e))
 check('the operator set is the one the app needs',
       set(tokens.OPERATOR_SCOPES) == {
+          # users:read comes from the operator sign-in: /users/me is how the app
+          # confirms which account the browser cookie belongs to. Without it the
+          # sign-in would have to trust an unsigned JWT payload.
+          'users:read',
           'uploads:read', 'uploads:write', 'uploads:process', 'entries:read',
           'entries:write', 'schemas:read', 'metainfo:read', 'info:read'})
 check('token scopes may not mint tokens (NOMAD forbids it)',
@@ -149,6 +153,19 @@ check('the token is marked revoked',
 check('revoking an unknown id fails', tokens.revoke_token('nonexistent').get('ok') is False)
 check('a revoked name can be reused',
       tokens.create_token('41875c3d-785d-4c2f-a7f5-1c81e6290276', 'operator-lab-pc').get('ok') is True)
+
+print('\n== Rotate (Operator-Anmeldung) ==')
+_ruid = '41875c3d-785d-4c2f-a7f5-1c81e6290276'
+first = tokens.create_token(_ruid, 'operator-rotate', expires_in_days=1)
+check('erster Token ok', first.get('ok') is True, first.get('reason'))
+second = tokens.create_token(_ruid, 'operator-rotate', expires_in_days=1)
+check('ohne rotate abgelehnt', second.get('ok') is False, second.get('reason'))
+rotated = tokens.create_token(_ruid, 'operator-rotate', expires_in_days=1, rotate=True)
+check('mit rotate ersetzt er den alten', rotated.get('ok') is True, rotated.get('reason'))
+active = [x for x in tokens.list_tokens(_ruid)
+          if x.get('name') == 'operator-rotate' and not x.get('revoked')]
+check('genau ein aktiver Token bleibt', len(active) == 1, len(active))
+check('der neue Token ist der aktive', bool(active) and active[0]['id'] == rotated['id'])
 
 print()
 if fails:

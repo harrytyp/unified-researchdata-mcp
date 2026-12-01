@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import webbrowser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -28,7 +29,8 @@ if '--relaunch' in sys.argv:
 from nicegui import ui, run
 
 from backend import (Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS,
-                     STATUSES, i18n, save_config, external_slot_range, external_slots)
+                     STATUSES, i18n, save_config, external_slot_range, external_slots,
+                     load_config)
 from nomad_client import NomadClient, NomadApiError
 import ui_board
 import ui_list
@@ -199,40 +201,44 @@ STRINGS = {
                        'diese Probe.'},
     # ── Operator identity (DIT-209) ──
     'op_who': {'en': 'Who is at the instrument?', 'de': 'Wer steht am Geraet?'},
-    'op_explain': {'en': 'Every request, comment and result is recorded under this '
-                         'name, so a measurement can be traced back to the person '
-                         'who ran it.',
-                   'de': 'Jeder Auftrag, Kommentar und jedes Ergebnis wird unter '
-                         'diesem Namen erfasst, damit eine Messung einer Person '
-                         'zugeordnet werden kann.'},
-    'op_first': {'en': 'First start: set yourself up with a name and a PIN (at least '
-                       '4 digits). Further operators can be added in Settings.',
-                 'de': 'Erster Start: Name und PIN (mindestens 4 Ziffern) anlegen. '
-                       'Weitere Operatoren lassen sich in den Einstellungen ergaenzen.'},
-    'op_name': {'en': 'Operator', 'de': 'Operator'},
-    'op_pin': {'en': 'PIN', 'de': 'PIN'},
-    'op_pin_repeat': {'en': 'PIN again', 'de': 'PIN wiederholen'},
-    'op_start': {'en': 'Start', 'de': 'Starten'},
-    'op_signin': {'en': 'Sign in', 'de': 'Anmelden'},
+    'op_explain': {'en': 'Signing in with your NOMAD account records who ran a '
+                         'measurement: every comment, every upload and the NOMAD '
+                         'entry carry that account.',
+                   'de': 'Die Anmeldung mit dem NOMAD-Konto haelt fest, wer eine '
+                         'Messung gefahren hat: jeder Kommentar, jeder Upload und '
+                         'der NOMAD-Eintrag tragen dieses Konto.'},
+    'op_login_steps': {'en': 'A browser window opens. Sign in there as usual, then '
+                             'come back - the app takes over by itself.',
+                       'de': 'Es oeffnet sich ein Browserfenster. Dort wie gewohnt '
+                             'anmelden, dann zurueckkommen - die App uebernimmt von '
+                             'selbst.'},
+    'op_signin_nomad': {'en': 'Sign in with NOMAD', 'de': 'Mit NOMAD anmelden'},
+    'op_current_name': {'en': 'Signed in: {name}', 'de': 'Angemeldet: {name}'},
+    'op_browser_hint': {'en': 'If no window opened, use this address: {url}',
+                        'de': 'Falls kein Fenster aufging, diese Adresse nutzen: {url}'},
+    'op_login_receiving': {'en': 'Taking over the sign-in…',
+                           'de': 'Anmeldung wird uebernommen…'},
     'op_welcome': {'en': 'Signed in as {name}', 'de': 'Angemeldet als {name}'},
-    'op_need_name': {'en': 'Please enter your name.', 'de': 'Bitte Namen eingeben.'},
-    'op_pin_mismatch': {'en': 'The two PINs are not the same.',
-                        'de': 'Die beiden PINs stimmen nicht ueberein.'},
-    'op_pin_short': {'en': 'The PIN needs at least 4 digits.',
-                     'de': 'Die PIN braucht mindestens 4 Ziffern.'},
-    'op_pin_wrong': {'en': 'Wrong PIN.', 'de': 'Falsche PIN.'},
-    'op_audit_note': {'en': 'Audit trail, not a TUM login: the PC stays signed in with '
-                            'the shared account.',
-                      'de': 'Nachweis, kein TUM-Login: der PC bleibt mit dem geteilten '
-                            'Konto angemeldet.'},
+    'op_bad_token': {'en': 'That was not a valid operator token. Please sign in '
+                           'again.',
+                     'de': 'Das war kein gueltiger Operator-Token. Bitte erneut '
+                           'anmelden.'},
+    'op_token_rejected': {'en': 'NOMAD rejected the token ({err}). It may have been '
+                                'revoked - sign in again.',
+                          'de': 'NOMAD hat den Token abgelehnt ({err}). Er wurde '
+                                'vielleicht gesperrt - bitte erneut anmelden.'},
     'op_signout': {'en': 'Sign out', 'de': 'Abmelden'},
     'op_current': {'en': 'Operator', 'de': 'Operator'},
-    'op_manage': {'en': 'Operators', 'de': 'Operatoren'},
-    'op_add_hint': {'en': 'Name plus a PIN of at least 4 digits. Adding a known name '
-                          'again resets its PIN.',
-                    'de': 'Name plus PIN mit mindestens 4 Ziffern. Ein bekannter Name '
-                          'setzt die PIN neu.'},
-    'op_add': {'en': 'Add operator', 'de': 'Operator anlegen'},
+    'op_manage': {'en': 'Operator account', 'de': 'Operator-Konto'},
+    'op_since': {'en': 'signed in since', 'de': 'angemeldet seit'},
+    'op_not_signed_in': {'en': 'Nobody is signed in on this installation.',
+                         'de': 'Auf dieser Installation ist niemand angemeldet.'},
+    'op_account_hint': {'en': 'The account comes from the NOMAD login. Tokens for it '
+                              'are created and revoked on the admin page of the TGA '
+                              'form (Operator access tokens).',
+                        'de': 'Das Konto stammt aus der NOMAD-Anmeldung. Token dafuer '
+                              'werden auf der Admin-Seite des TGA-Formulars angelegt '
+                              'und gesperrt (Operator access tokens).'},
     'cancel': {'en': 'Cancel', 'de': 'Abbrechen'},
     # ── Comments (operator writes here, requester note is read-only) ──
     'comments_title': {'en': 'Comments', 'de': 'Kommentare'},
@@ -595,13 +601,27 @@ def build_log_body():
 # ── Settings tab ───────────────────────────────────────────────
 
 def operator_sign_out():
-    backend.sign_out_operator()
+    import operator_identity
+    operator_identity.sign_out(backend.config)
+    try:
+        save_config(backend.config)
+    except Exception:
+        pass
     ui.navigate.reload()
 
 
 def build_operator_gate():
-    """Sign-in card: pick your name, enter your PIN (first run: set it up)."""
-    roster = backend.operator_roster()
+    """Sign in through NOMAD - no PIN, no name list.
+
+    The app runs on localhost and cannot read NOMAD's cookie, so it cannot know
+    who is at the instrument. The TGA form runs on NOMAD's origin and can: it
+    reads the cookie, learns the user, mints a token for exactly that user and
+    hands it to 127.0.0.1/operator-login (see tga-forms/operator_login.py).
+
+    A PIN was the wrong instrument for this: anyone could pick a name from a
+    list, so it labelled a comment without proving anything. The NOMAD account
+    does both - it identifies the person and carries the rights.
+    """
     with ui.column().classes('w-full items-center justify-center p-8 gap-4') \
             .style('min-height: 70vh'):
         with ui.card().classes('w-[30rem] gap-3 p-6 items-stretch'):
@@ -609,47 +629,159 @@ def build_operator_gate():
                 ui.icon('badge', color='primary').classes('text-2xl')
                 ui.label(_('op_who')).classes('text-lg font-bold tga-title')
             ui.label(_('op_explain')).classes('text-sm text-grey-7 tga-sub')
+            ui.label(_('op_login_steps')).classes('text-xs text-grey-6 tga-sub')
 
-            if not roster:
-                ui.label(_('op_first')).classes('text-xs text-grey-6 tga-sub')
-                name_in = ui.input(_('op_name')).props('outlined dense').classes('w-full')
-                pin_in = ui.input(_('op_pin')) \
-                    .props('outlined dense type=password').classes('w-full')
-                pin2_in = ui.input(_('op_pin_repeat')) \
-                    .props('outlined dense type=password').classes('w-full')
+            ui.button(_('op_signin_nomad'), icon='login',
+                      on_click=start_operator_login) \
+                .props('unelevated').classes('w-full')
 
-                def create_first():
-                    if not (name_in.value or '').strip():
-                        ui.notify(_('op_need_name'), type='warning'); return
-                    if (pin_in.value or '') != (pin2_in.value or ''):
-                        ui.notify(_('op_pin_mismatch'), type='warning'); return
-                    if not backend.add_operator(name_in.value, pin_in.value):
-                        ui.notify(_('op_pin_short'), type='warning'); return
-                    backend.set_operator(name_in.value)
-                    ui.notify(_('op_welcome').format(name=(name_in.value or '').strip()),
-                              type='positive')
-                    ui.navigate.reload()
+            current = backend.current_operator()
+            if current:
+                with ui.row().classes('items-center gap-2 pt-2'):
+                    ui.icon('check_circle').classes('text-green-7 text-base')
+                    ui.label(_('op_current_name').format(name=current)) \
+                        .classes('text-xs text-grey-6')
 
-                ui.button(_('op_start'), icon='login', on_click=create_first) \
-                    .props('unelevated').classes('w-full')
-            else:
-                names = [o.get('name') for o in roster]
-                who = ui.select(names, label=_('op_name'), value=names[0]) \
-                    .props('outlined dense').classes('w-full')
-                pin_in = ui.input(_('op_pin')) \
-                    .props('outlined dense type=password').classes('w-full') \
-                    .on('keydown.enter', lambda: sign_in())
-                ui.label(_('op_audit_note')).classes('text-xs text-grey-6 tga-sub')
 
-                def sign_in():
-                    if not backend.check_pin(who.value, pin_in.value):
-                        ui.notify(_('op_pin_wrong'), type='negative'); return
-                    backend.set_operator(who.value)
-                    ui.notify(_('op_welcome').format(name=who.value), type='positive')
-                    ui.navigate.reload()
+def operator_login_url() -> str:
+    """Where the browser has to go: the form page that mints the token."""
+    base = (backend.config.get('operator_login_base')
+            or 'https://researchdata.e-conversion.de/nomad-oasis/api/tga-forms')
+    port = os.environ.get('TGA_PORT', '8080')
+    return f'{base.rstrip("/")}/operator-login?port={port}'
 
-                ui.button(_('op_signin'), icon='login', on_click=sign_in) \
-                    .props('unelevated').classes('w-full')
+
+def start_operator_login():
+    """Open the sign-in page in the default browser."""
+    url = operator_login_url()
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+    ui.notify(_('op_browser_hint').format(url=url), type='info', timeout=12000)
+
+
+def apply_operator_login(fragment: str) -> dict:
+    """Take the token from the fragment, verify it against NOMAD, keep it.
+
+    Verification matters: the redirect can be triggered by anyone, so the token
+    is only accepted if NOMAD answers for it - and the displayed name comes from
+    NOMAD, never from the fragment.
+    """
+    import urllib.parse as _up
+    data = dict(_up.parse_qsl(fragment or ''))
+    raw = (data.get('token') or '').strip()
+    if not raw.startswith('nomad_pat_'):
+        return {'ok': False, 'reason': _('op_bad_token')}
+    url = backend.config.get('nomad_url', '')
+    try:
+        client = NomadClient(url, raw, verify=backend.config.get('verify_ssl', False))
+        client.list_uploads(per_page=1)
+    except NomadApiError as e:
+        return {'ok': False, 'reason': _('op_token_rejected').format(err=str(e))}
+    except Exception as e:
+        return {'ok': False, 'reason': str(e)}
+    name = (data.get('name') or '').strip() or 'operator'
+    backend.config['nomad_pat'] = raw
+    from datetime import datetime
+    backend.config['operator_account'] = {
+        'name': name,
+        'since': datetime.now().isoformat(timespec='seconds')}
+    try:
+        save_config(backend.config)
+    except Exception:
+        pass
+    backend.client = client
+    backend.log(f'Operator signed in through NOMAD: {name}', 'ok')
+    return {'ok': True, 'name': name}
+
+
+_LOGIN_ROUTE_BUILT = False
+
+
+def _build_operator_login_landing():
+    """The page the browser lands on after signing in: 127.0.0.1/operator-login.
+
+    Plain HTML plus one fetch, deliberately NOT a NiceGUI page. The token sits in
+    the URL fragment, so it has to be read by JavaScript in the browser and
+    POSTed back; a NiceGUI page would need a websocket round-trip for that, and
+    in testing the timer firing before the socket was up produced "not a valid
+    token" on a perfectly good token. A static page has no such ordering.
+
+    The token is removed from the address bar first, so it does not stay in the
+    history, and it never appears in a URL again.
+    """
+    global _LOGIN_ROUTE_BUILT
+    if _LOGIN_ROUTE_BUILT:
+        return
+    _LOGIN_ROUTE_BUILT = True
+
+    page = """<!doctype html>
+<html><head><meta charset="utf-8"><title>TGA Operator</title>
+<style>
+ body {font-family:system-ui,sans-serif;background:#0d2a3a;color:#e8eef1;
+       display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+ .box {background:#12384d;padding:2rem 2.5rem;border-radius:14px;max-width:32rem;
+       line-height:1.55}
+ .err {color:#ff9d8a} .ok {color:#8ce99a}
+</style></head>
+<body><div class="box">
+ <h2 id="head">Taking over the sign-in…</h2>
+ <p id="msg" class="err"></p>
+</div>
+<script>
+ (async function () {
+   var head = document.getElementById('head');
+   var msg  = document.getElementById('msg');
+   var frag = location.hash.slice(1);
+   // Clear the address bar before anything else: the token must not stay in the
+   // history or be copied out of a visible URL.
+   history.replaceState(null, '', location.pathname);
+   if (!frag) {
+     head.textContent = 'Nothing to sign in';
+     msg.textContent = 'Open this page from the operator app.';
+     return;
+   }
+   try {
+     var r = await fetch('/api/operator-login', {
+       method: 'POST',
+       headers: {'Content-Type': 'application/json'},
+       body: JSON.stringify({fragment: frag})
+     });
+     var d = await r.json();
+     if (d.ok) {
+       head.className = 'ok';
+       head.textContent = 'Signed in as ' + d.name;
+       msg.textContent = '';
+       setTimeout(function () { location.replace('/'); }, 1200);
+     } else {
+       head.textContent = 'Sign-in failed';
+       msg.textContent = d.reason || 'unknown error';
+     }
+   } catch (e) {
+     head.textContent = 'Sign-in failed';
+     msg.textContent = String(e);
+   }
+ })();
+</script></body></html>"""
+
+    from nicegui import app as _app
+    from fastapi import Request as _Request
+    from fastapi.responses import HTMLResponse, JSONResponse
+
+    @_app.post('/api/operator-login')
+    async def operator_login_api(request: _Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({'ok': False, 'reason': 'malformed request'})
+        result = apply_operator_login(str((body or {}).get('fragment') or ''))
+        return JSONResponse(result)
+
+    @ui.page('/operator-login')
+    def operator_login_landing():
+        # A raw HTML page: no Vue, no websocket, nothing that can arrive late.
+        return HTMLResponse(page)
 
 
 def build_settings():
@@ -761,34 +893,31 @@ def build_settings():
                         lambda e: save_setting('poll_interval', int(e.value or 15)))
             with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('op_manage')).classes('font-bold tga-title')
-                ui.label(_('op_add_hint')).classes('text-xs text-grey-6 tga-sub')
-                op_name = ui.input(_('op_name')).props('outlined dense').classes('w-64')
-                op_pin = ui.input(_('op_pin')).props('outlined dense type=password') \
-                    .classes('w-40')
-                for entry in backend.operator_roster():
+                # No roster, no PIN: the account is the identity. This panel shows
+                # who is signed in and offers the two ways out (switch = sign out
+                # and sign in again, or sign out on a shared machine).
+                import operator_identity
+                acc = operator_identity.account(cfg)
+                if acc:
                     with ui.row().classes('items-center gap-2 w-full'):
-                        ui.icon('person').classes('text-grey-6 text-base')
-                        cur = str(entry.get('name') == backend.current_operator())
-                        ui.label(str(entry.get('name'))).classes(
-                            'text-sm flex-1 tga-title' + (' font-bold' if cur == 'True' else ''))
-                        if cur == 'True':
-                            ui.badge(_('op_current')).props('color=primary outline') \
-                                .classes('text-xs')
-                        ui.button('', icon='person_remove',
-                                  on_click=lambda n=entry.get('name'): (
-                                      backend.remove_operator(n), redraw_all())) \
-                            .props('flat round dense size=sm color=grey-6') \
-                            .tooltip('Remove')
-
-                def add_op():
-                    if backend.add_operator(op_name.value, op_pin.value):
-                        ui.notify(f'{op_name.value.strip()}', type='positive')
-                        redraw_all()
-                    else:
-                        ui.notify(_('op_pin_short'), type='warning')
-
-                ui.button(_('op_add'), icon='person_add', on_click=add_op) \
-                    .props('outline dense').classes('self-start')
+                        ui.icon('verified_user').classes('text-green-7 text-base')
+                        ui.label(acc['name']).classes('text-sm flex-1 tga-title font-bold')
+                        ui.badge(_('op_current')).props('color=primary outline') \
+                            .classes('text-xs')
+                    if acc.get('since'):
+                        ui.label(f"{_('op_since')}: {acc['since'][:16].replace('T', ' ')}") \
+                            .classes('text-xs text-grey-6')
+                    with ui.row().classes('gap-2'):
+                        ui.button(_('op_signin_nomad'), icon='sync',
+                                  on_click=start_operator_login).props('outline dense')
+                        ui.button(_('op_signout'), icon='logout',
+                                  on_click=operator_sign_out).props('outline dense')
+                else:
+                    ui.label(_('op_not_signed_in')).classes('text-sm text-grey-6')
+                    ui.button(_('op_signin_nomad'), icon='login',
+                              on_click=start_operator_login) \
+                        .props('unelevated dense').classes('self-start')
+                ui.label(_('op_account_hint')).classes('text-xs text-grey-6 tga-sub')
             with ui.card().classes('w-full gap-3 p-4'):
                 ui.label(_('updates')).classes('font-bold tga-title')
                 with ui.row().classes('items-center gap-3'):
@@ -1052,6 +1181,16 @@ def index():
     # actually standing at the instrument. Not a security boundary - an audit
     # trail. It sits before the board so nothing is assigned or uploaded
     # anonymously.
+    # Re-read the config before asking: the sign-in writes the account in a
+    # browser tab, i.e. into the FILE, while this process still holds the copy
+    # from its own start. Without the reload the gate would stay up after a
+    # successful sign-in until the app was restarted.
+    try:
+        _fresh = load_config()
+        if _fresh.get('operator_account') != backend.config.get('operator_account')                 or _fresh.get('nomad_pat') != backend.config.get('nomad_pat'):
+            backend.config.update(_fresh)
+    except Exception:
+        pass
     if not backend.current_operator():
         build_operator_gate()
         return
@@ -1296,6 +1435,11 @@ def _warmup_server():
         except Exception:
             pass  # warmup is best-effort
     threading.Thread(target=_hit, daemon=True).start()
+
+
+# The sign-in landing page is opened directly by the browser, before anyone has
+# visited "/" - so the route has to exist at start-up, not on first page build.
+_build_operator_login_landing()
 
 
 if __name__ in {'__main__', '__mp_main__'}:

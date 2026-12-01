@@ -1095,6 +1095,7 @@ def build_template_gallery(user: dict | None, render_form=None):
 # liegen in ui_notify und teilen Login, Token und Styling mit diesem Formular.
 ui_notify.register(
     get_user=current_user,
+    identified=ui_notify._identified,
     get_token=auth_token,
     # Dieselben Helfer, die das Formular beim Absenden benutzt: das Token frisch
     # aus dem Browser lesen und eine abgelaufene Sitzung gleich erklaeren.

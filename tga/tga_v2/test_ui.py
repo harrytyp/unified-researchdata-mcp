@@ -5,11 +5,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-_tmp = tempfile.mkdtemp()
+# Use the run-wide directory from conftest.py. Overriding it here was the reason
+# this test passed alone and failed in the suite: the app subprocess had already
+# been started with conftest's path, while the test wrote the sign-in into its
+# own directory - so the app never saw the account and the gate stayed up.
+_tmp = os.environ.get('TGA_CONFIG_DIR') or tempfile.mkdtemp()
 os.environ['HOME'] = _tmp
 os.environ['USERPROFILE'] = _tmp
-# backend.py pins the config path at import time, and test_backend.py may already
-# have written a roster there. A dedicated dir keeps this test hermetic either way.
 os.environ['TGA_CONFIG_DIR'] = _tmp
 os.environ['TGA_FAKE_CLIENT'] = '1'
 sys.path.insert(0, str(Path(__file__).parent))
@@ -23,20 +25,39 @@ async def test_full_app_flow(user: User):
     await user.open('/')
     await asyncio.sleep(1.5)
 
-    # 0. Operator gate (DIT-209): the app asks who is at the instrument before
-    #    anything can be worked on. First start sets the roster up.
+    # 0. Operator gate: sign in through NOMAD, no PIN.
+    #    The gate cannot be clicked through in a test - it opens a browser and
+    #    waits for the form to hand over a token. So the test does what the
+    #    sign-in does on success: it stores a verified account, then checks that
+    #    the gate disappears and the board appears. The token itself is checked
+    #    in check_identity.py.
     await user.should_see('Who is at the instrument?')
-    # The roster is empty on a fresh config, so the gate asks to create the first
-    # operator. Find the inputs by their accessible label, not by the word that
-    # also appears in the card text.
     from nicegui import ui as _ui
-    user.find(_ui.input, content='Operator').type('Test Operator')
-    user.find(_ui.input, content='PIN').type('1234')
-    user.find(_ui.input, content='PIN again').type('1234')
-    user.find('Start').click()
-    await asyncio.sleep(2.5)
+    user.find('Sign in with NOMAD').click()
+    await asyncio.sleep(0.8)
+    await user.should_see('Who is at the instrument?')   # still gated
+    # The app runs in its own process and reads the config file from
+    # TGA_CONFIG_DIR, so the test writes the account the sign-in would write.
+    import json as _json
+    # conftest.py already pins TGA_CONFIG_DIR for the whole run (and the app
+    # subprocess inherits it), so write where the app really looks - not
+    # necessarily this module's own _tmp.
+    _cfg_path = Path(os.environ.get('TGA_CONFIG_DIR', _tmp)) / '.tga_nomad_config.json'
+    _cfg = _json.loads(_cfg_path.read_text(encoding='utf-8')) if _cfg_path.exists() else {}
+    # Write the SAME shape operator_identity writes, without importing it here:
+    # a module imported in the test process is not the one the app process runs.
+    _cfg['nomad_pat'] = 'nomad_pat_' + 'x' * 43
+    _cfg['operator_account'] = {'name': 'Martin Schramm',
+                                'since': '2026-12-01T12:00:00'}
+    _cfg_path.write_text(_json.dumps(_cfg), encoding='utf-8')
+    # The app process may hold an old in-memory config; opening a NEW page makes
+    # it read the file again (the gate does that on purpose).
+    await asyncio.sleep(0.5)
+    await user.open('/')
+    await asyncio.sleep(2.0)
     await user.should_not_see('Who is at the instrument?')
-    print('0. OPERATOR GATE OK')
+    await user.should_see('Martin Schramm')
+    print('0. OPERATOR GATE OK (NOMAD sign-in, no PIN)')
 
     # 1. Header + tabs render
     await user.should_see('TGA Operator')

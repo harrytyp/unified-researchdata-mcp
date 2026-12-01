@@ -118,6 +118,36 @@ def user_from_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def whoami(token: str) -> Optional[Dict[str, Any]]:
+    """Ask NOMAD who this token belongs to - the only trustworthy answer.
+
+    Decoding the JWT payload (user_from_token) is NOT proof: the payload is
+    unsigned client-side, so anyone can craft a token that names somebody else.
+    For the operator sign-in that would be a real hole - a crafted cookie naming
+    another user would mint a token for that person. So NOMAD is asked.
+
+    Needs the users:read scope. Without it /users/me answers 403 and this returns
+    None, which the caller must treat as "cannot confirm" - never as "confirmed".
+    """
+    status, body = _api_raw('GET', '/users/me', token)
+    if status != 200:
+        return None
+    try:
+        d = json.loads(body)
+    except Exception:
+        return None
+    if not isinstance(d, dict) or not d.get('user_id'):
+        return None
+    return {
+        'name': d.get('name') or d.get('username') or d.get('user_id'),
+        'username': d.get('username'),
+        'user_id': d.get('user_id'),
+        'sub': d.get('user_id'),
+        'user': d.get('user_id'),
+        'email': d.get('email'),
+    }
+
+
 def _api_raw(method: str, path: str, token: str, data: Optional[bytes] = None,
              headers: Optional[Dict[str, str]] = None, timeout: int = 180):
     # The NOMAD GUI cookie already carries "Bearer <jwt>"; a personal access
