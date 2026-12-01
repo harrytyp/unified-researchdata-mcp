@@ -71,15 +71,15 @@ print('\n== the whole file, rebuilt from the same procedures ==')
 # then compared loosely, so a wrong length offset slipped through and TRIOS
 # refused the generated batch. Now the ENTIRE file is compared, and any
 # difference outside the identity fields (uuid + sequence) is a failure.
-# Die Vorlauf-Fluesse gehoeren zum Programm: im Geraeteexport steht vor jedem
-# Temperaturschritt ein MassFlow/BalanceFlow-Paar. Ohne sie traegt die Datei nur
-# Temperaturschritte und TRIOS zeigt keinen Vorlauf.
-_REF_FLOWS = {'sample': 200.0, 'balance': 200.0, 'gas': 'Nitrogen'}
+# Die Vorlauf-Fluesse gehoeren NICHT in diesen Vergleich: die importierbare
+# Geraetedatei traegt nur Temperaturschritte (gemessen: 2 Records, Ramp/Iso).
+# Der Byte-fuer-Byte-Vergleich baut deshalb ohne Fluesse; dass Fluesse auf
+# Wunsch geschrieben werden, prueft ein eigener Abschnitt weiter unten.
 ref_procs = [
-    {'sample_name': '1NYRx tga test on site', 'flows': _REF_FLOWS, 'segments': [
+    {'sample_name': '1NYRx tga test on site', 'segments': [
         {'type': 'ramp', 'end_temp': 40.0, 'rate': 10.0},
         {'type': 'isothermal', 'end_temp': 40.0, 'duration_min': 1.0}]},
-    {'sample_name': 'Sample', 'flows': _REF_FLOWS, 'segments': [
+    {'sample_name': 'Sample', 'segments': [
         {'type': 'ramp', 'end_temp': 400.0, 'rate': 10.0}]},
 ]
 rebuilt = build_tseq(ref_procs)
@@ -237,6 +237,42 @@ tri = [t.decode('ascii', 'replace') for t in _re.findall(rb'[ -~]{6,}\.tri', rec
 checks.append(('no slot: .tri path stays unprefixed',
                bool(tri) and 'Ramp 600' in tri[0], tri[:1]))
 
+
+print('\n== the purge flows reach the program when they are asked for ==')
+# Die Fluesse stehen in den Settings der App, sind aber bewusst optional: die
+# importierbare Geraetedatei traegt sie nicht (nur Temperaturschritte), und ein
+# aufgezwungenes Paar machte jeden Record 64 B laenger als der Geraeteexport.
+# Wer sie will, bekommt sie - und zwar als MassFlow/BalanceFlow-Paar VOR jedem
+# Temperaturschritt, in der Reihenfolge, in der das Geraet sie schreibt.
+def _write_tmp(rec_bytes):
+    p = os.path.join(tempfile.mkdtemp(prefix='flow_'), 'f.tprc')
+    with open(p, 'wb') as f:
+        f.write(rec_bytes)
+    return p
+
+
+FLOWS = {'sample': 200.0, 'balance': 200.0}
+data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
+                    'slot': '01', 'flows': FLOWS,
+                    'segments': [{'type': 'ramp', 'end_temp': 600.0,
+                                  'rate': 10.0},
+                                 {'type': 'isothermal',
+                                  'duration_min': 30.0}]}])
+blocks = [(b['type'], round(b['value1'], 1))
+          for b in parse_tprc(_write_tmp(split_to_tprc(data)[0]))['segments']]
+want = [(0x0E, 200.0), (0x13, 200.0), (0x06, 600.0),
+        (0x0E, 200.0), (0x13, 200.0), (0x04, 30.0)]
+checks.append(('each step is preceded by MassFlow + BalanceFlow', blocks == want,
+               blocks))
+
+data_no = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
+                       'slot': '01',
+                       'segments': [{'type': 'ramp', 'end_temp': 600.0,
+                                     'rate': 10.0}]}])
+blocks_no = [b['type'] for b in
+             parse_tprc(_write_tmp(split_to_tprc(data_no)[0]))['segments']]
+checks.append(('without flows the program stays pure temperature steps',
+               blocks_no == [0x06], blocks_no))
 
 print('\n== the parser sees every block, not just the second one ==')
 # The parser used to start looking for the first SGMT at a fixed offset of 88.

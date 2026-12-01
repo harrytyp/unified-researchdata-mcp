@@ -362,7 +362,11 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     len_field_pos = lt - 4
 
     blocks = bytearray()
-    start_id = 903  # arbitrary free-running id, never referenced (verified)
+    # Block ids are sequential and never referenced (verified against the device
+    # export: 903, 904, 905...). Counting them up per EMITTED block matters -
+    # reserving a fixed stride per segment shifted the ids by 2 as soon as no
+    # flow blocks were written, which broke the byte-for-byte comparison.
+    bid = 903
     # The purge flows belong to every step: in a real instrument program
     # (legacy/tprc-testoutputs/exp4955.tprc) each temperature step is preceded
     # by a MassFlow + BalanceFlow pair. Measured there: MassFlow 200,
@@ -371,22 +375,24 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     flows = params.get('flows') or {}
     sample_flow = flows.get('sample')
     balance_flow = flows.get('balance')
-    for i, seg in enumerate(segments):
+    for seg in segments:
         seg_type = (seg.get('type') or 'Ramp').lower()
-        bid = start_id + i * 3
         if seg_type in ('ramp', 'isothermal') and sample_flow is not None:
             blocks += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
+            bid += 1
             if balance_flow is not None:
-                blocks += _make_sgmt_block(T_BALFLOW, bid + 1, float(balance_flow))
+                blocks += _make_sgmt_block(T_BALFLOW, bid, float(balance_flow))
+                bid += 1
         if seg_type == 'ramp':
-            blocks += _make_sgmt_block(T_RAMP, bid + 2,
+            blocks += _make_sgmt_block(T_RAMP, bid,
                                        float(seg['end_temp']), float(seg['rate']))
         elif seg_type == 'isothermal':
-            blocks += _make_sgmt_block(T_ISO, bid + 2, float(seg['duration_min']))
+            blocks += _make_sgmt_block(T_ISO, bid, float(seg['duration_min']))
         elif seg_type == 'mass_flow':
-            blocks += _make_sgmt_block(T_MASSFLOW, bid + 2, float(seg['flow_rate']))
+            blocks += _make_sgmt_block(T_MASSFLOW, bid, float(seg['flow_rate']))
         elif seg_type == 'balance_flow':
-            blocks += _make_sgmt_block(T_BALFLOW, bid + 2, float(seg['flow_rate']))
+            blocks += _make_sgmt_block(T_BALFLOW, bid, float(seg['flow_rate']))
+        bid += 1
 
     # ── 4. Insert blocks before LengthTagged, fix the two length fields ──
     block_len = len(blocks)
