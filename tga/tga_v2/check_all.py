@@ -201,7 +201,9 @@ def main():
         page.locator('body').click(position={'x': 5, 'y': 5})
         page.wait_for_timeout(600)
         # Nur Hinweis: nach einem Auto-Refresh kann es offen sein.
-        print(f"  (Hinweis) Panel vor dem Klick geschlossen: {detail_panel(page)['hidden']}")
+        _p = detail_panel(page)
+        print(f"  (Hinweis) Panel vor dem Klick: found={_p.get('found')} "
+              f"hidden={_p.get('hidden')}")
         page.locator('.tga-card .tga-title').first.click()
         wait_until(page, "() => { const d=[...document.querySelectorAll('.nicegui-column')]"
                          ".find(e=>(e.className||'').includes('w-80'));"
@@ -294,6 +296,15 @@ def main():
             board.first.click()
             wait_cards(page)
         pan = page.locator('button:has-text("Download this pan")')
+        # Der Knopf steht im Kopf der Spalte "In pan" - nicht im Detail-Panel.
+        # Er heisst "Download this pan (n)" und nur ohne belegten Pan
+        # "Download this pan"; beide Formen muessen als vorhanden gelten.
+        if not pan.count():
+            board_tab = page.locator('.q-tab:has-text("BOARD")')
+            if board_tab.count():
+                board_tab.first.click()
+                wait_cards(page)
+            pan = page.locator('button:has-text("Download this pan")')
         check('"Download this pan" vorhanden', pan.count() > 0, pan.count())
         if pan.count():
             check('Knopf nennt die Anzahl im Pan', re.search(r'\(\d+\)', pan.first.inner_text()),

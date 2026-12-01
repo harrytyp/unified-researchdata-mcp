@@ -93,9 +93,13 @@ form = {
 data = api.build_archive(form)['data']
 check('sample_mass 5 mg bleibt 5', data['sample']['sample_mass'] == 5.0)
 check('sample_mass_unit = mg', data['sample'].get('sample_mass_unit') == 'mg')
-check('gas flow 0.06 L/min -> 60 mL/min', data['gas_flow_rate'] == 60.0,
-      data.get('gas_flow_rate'))
-check('balance flow 20 L/min -> 20000 mL/min', data['balance_flow_rate'] == 20000.0)
+# Die Purge-Fluesse gehoeren NICHT mehr in den Antrag: sie sind die Einstellung
+# des Labors in der Bediener-App und werden erst beim Export in den TRIOS-Ordner
+# eingesetzt (tprc_builder.apply_flows). Ein Antrag darf sie nicht ueberschreiben.
+check('kein gas_flow_rate im Archiv (Labor-Einstellung)',
+      'gas_flow_rate' not in data, data.get('gas_flow_rate'))
+check('kein balance_flow_rate im Archiv (Labor-Einstellung)',
+      'balance_flow_rate' not in data, data.get('balance_flow_rate'))
 check('end_temp 873.15 K -> 600 °C',
       abs(data['temperature_segments'][0]['end_temp'] - 600.0) < 1e-6)
 check('hold 0.5 h -> 30 min', data['temperature_segments'][1]['duration_min'] == 30.0)
@@ -176,8 +180,8 @@ if entries:
     segs = inner.get('temperature_segments') or [{}]
     check('Archiv: end_temp = 600 °C (aus 873.15 K)',
           abs(float(segs[0].get('end_temp') or 0) - 600.0) < 1e-6, segs[0].get('end_temp'))
-    check('Archiv: gas_flow_rate = 60 mL/min (aus 0.06 L/min)',
-          inner.get('gas_flow_rate') == 60.0, inner.get('gas_flow_rate'))
+    check('Archiv: keine Purge-Fluesse (kommen aus den App-Settings)',
+          'gas_flow_rate' not in inner, inner.get('gas_flow_rate'))
 
 st, _ = call('DELETE', f'/uploads/{uid}', ADMIN_PAT)
 print('cleanup HTTP', st)

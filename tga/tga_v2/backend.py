@@ -1417,6 +1417,25 @@ class Backend:
             saved.append(str(folder / dest_name))
         return saved
 
+    def _auto_tprc_name(self, row, uid, folder, size=0):
+        """Dateiname fuer den Auto-Download (Slot-Konvention wie slot_filename).
+
+        Ohne Slot: `<sample>.tprc`. Liegt unter dem Namen schon eine andere
+        Datei (anderer Inhalt), kommt die kurze Sample-ID dazu, damit zwei
+        gleichnamige Proben sich nicht gegenseitig ueberschreiben.
+        """
+        sample = str(row.get('sample') or f'exp{uid[:8]}')
+        for ch in '\\/:*?"<>|':
+            sample = sample.replace(ch, '_')
+        slot = self.slot_for(uid)
+        if slot:
+            return slot_filename(sample, slot, uid)
+        name = f'{sample}.tprc'
+        dest = Path(folder) / name
+        if dest.exists() and size > 0 and dest.stat().st_size != size:
+            name = f'{sample}_{uid[:5]}.tprc'
+        return name
+
     def save_slot_files(self, assignments, import_dir=None):
         """Download each .tprc as {Sample}_{Slot}.tprc (filename stage).
 
