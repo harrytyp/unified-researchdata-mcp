@@ -857,9 +857,197 @@ def page_admin(request: Request) -> None:
         _mail_panel(state)
         _recipient_panel(state)
         _notification_panel(state)
+        _access_panel(state)
         _token_panel(state)
         _queue_panel(state)
         _audit_panel(state)
+
+
+def _access_panel(state: Dict[str, Any]) -> None:
+    """Admins and operators, both editable here.
+
+    Until now neither was reachable from any GUI: the admin list was a JSON file
+    on the server and the operator group only existed through the API. That made
+    "add a colleague" a job for whoever has SSH, which is not a workflow.
+    """
+    import access
+
+    with ui.element("div").classes("tga-panel w-full"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("manage_accounts", color=_accent()).classes("text-2xl")
+            ui.label("Access").classes("text-lg font-medium")
+        ui.label("Administrators may open this page. Operators may work the "
+                 "instrument: they see every request and can write results. "
+                 "Pick people from the NOMAD directory - do not type names.") \
+            .classes("text-sm text-grey-5")
+
+        _admin_list_panel(state)
+        _operator_list_panel(state)
+        _access_search_panel(state)
+
+
+def _admin_list_panel(state: Dict[str, Any]) -> None:
+    import access
+    entries = access.admins()
+    with ui.column().classes("w-full gap-2 pt-3"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("admin_panel_settings", color=_accent()).classes("text-xl")
+            ui.label("Administrators").classes("text-md font-medium")
+            ui.badge(f"{len(entries)}", color="grey").props("outline")
+
+        if not entries:
+            ui.label("Nobody is configured - the page would be unreachable; the "
+                     "default list applies.").classes("text-sm text-grey-6")
+
+        for identity in entries:
+            with ui.row().classes("items-center gap-2 w-full") \
+                    .style("border-bottom: 1px solid rgba(128,128,128,.18)"):
+                ui.icon("person", color=_accent()).classes("text-base")
+                ui.label(str(identity)).classes("text-sm flex-1")
+
+                def drop(value=str(identity)) -> None:
+                    result = access.remove_admin(value)
+                    if result.get("ok"):
+                        ui.notify(f"{value} removed", type="positive")
+                        _reload_page()
+                    else:
+                        ui.notify(result.get("reason") or "not removed", type="warning")
+
+                ui.button(icon="delete", on_click=drop) \
+                    .props("flat round dense size=sm color=grey") \
+                    .tooltip("Remove from the administrators")
+
+        ui.label("Matched against username, display name, e-mail and NOMAD user "
+                 "id - whichever the login carries.").classes("text-xs text-grey-6")
+
+
+def _operator_list_panel(state: Dict[str, Any]) -> None:
+    import access
+    token = _access_token()
+    with ui.column().classes("w-full gap-2 pt-4"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("engineering", color=_accent()).classes("text-xl")
+            ui.label("Operators").classes("text-md font-medium")
+
+        if not token:
+            ui.label("Sign in to NOMAD to see the operator list.") \
+                .classes("text-sm text-grey-6")
+            return
+
+        members = access.group_members(token)
+        group = access.operator_group(token)
+        if group is None:
+            ui.label("The operator group could not be read from NOMAD. The token "
+                     "needs groups:read.").classes("text-sm text-amber-7")
+            return
+        ui.badge(f"{len(members)} in {group.get('group_name')}", color="grey") \
+            .props("outline")
+        ui.label("Every member sees all requests: the group is added as "
+                 "co-author to each request the form creates.") \
+            .classes("text-xs text-grey-6")
+
+        for member in members:
+            with ui.row().classes("items-center gap-2 w-full") \
+                    .style("border-bottom: 1px solid rgba(128,128,128,.18)"):
+                ui.icon("person", color=_accent()).classes("text-base")
+                ui.label(member["name"]).classes("text-sm flex-1")
+                if member.get("username"):
+                    ui.label(member["username"]).classes("text-xs text-grey-5")
+                if member.get("role") == "owner":
+                    ui.badge("owner", color="deep-purple").props("outline")
+
+                def drop(uid=member["user_id"], who=member["name"]) -> None:
+                    result = access.remove_operator(token, uid)
+                    if result.get("ok"):
+                        ui.notify(f"{who} is no longer an operator", type="positive")
+                        _reload_page()
+                    else:
+                        ui.notify(result.get("reason") or "not removed", type="warning")
+
+                ui.button(icon="person_remove", on_click=drop) \
+                    .props("flat round dense size=sm color=grey") \
+                    .tooltip("Remove from the operator group")
+
+
+def _access_search_panel(state: Dict[str, Any]) -> None:
+    """One search, two buttons: the same person may need either role."""
+    import access
+    token = _access_token()
+    with ui.column().classes("w-full gap-2 pt-4"):
+        ui.separator()
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("person_add", color=_accent()).classes("text-xl")
+            ui.label("Add a person").classes("text-md font-medium")
+        if not token:
+            ui.label("Sign in to NOMAD to search the user directory.") \
+                .classes("text-sm text-grey-6")
+            return
+
+        query = ui.input("NOMAD name, username or user id") \
+            .props("outlined dense clearable").classes("w-full")
+        results = ui.column().classes("w-full gap-1")
+
+        def run_search() -> None:
+            results.clear()
+            rows = access.search_users(token, query.value or "")
+            if not rows:
+                with results:
+                    ui.label("No user found. Try the user name or the full user "
+                             "id from NOMAD.").classes("text-sm text-grey-6")
+                return
+            with results:
+                for row in rows[:8]:
+                    with ui.row().classes("items-center gap-2 w-full") \
+                            .style("border-bottom: 1px solid rgba(128,128,128,.15)"):
+                        with ui.column().classes("gap-0 flex-1"):
+                            ui.label(row["name"]).classes("text-sm font-medium")
+                            ui.label(f"{row['username']} · {row['user_id']}") \
+                                .classes("text-xs text-grey-5")
+
+                        def make_admin(user=row) -> None:
+                            # The user NAME is what a login token carries most
+                            # reliably, so that is what the admin list stores.
+                            identity = user["username"] or user["user_id"]
+                            result = access.add_admin(identity)
+                            if result.get("ok"):
+                                ui.notify(f"{user['name']} is an administrator",
+                                          type="positive")
+                                _reload_page()
+                            else:
+                                ui.notify(result.get("reason") or "failed",
+                                          type="warning")
+
+                        def make_operator(user=row) -> None:
+                            result = access.add_operator(token, user["user_id"])
+                            if result.get("ok"):
+                                ui.notify(f"{user['name']} is an operator",
+                                          type="positive")
+                                _reload_page()
+                            else:
+                                ui.notify(result.get("reason") or "failed",
+                                          type="warning")
+
+                        if not access.is_admin_identity(row["username"] or ""):
+                            ui.button("Admin", on_click=make_admin) \
+                                .props("flat dense no-caps size=sm")
+                        ui.button("Operator", on_click=make_operator) \
+                            .props("unelevated dense no-caps size=sm")
+
+        query.on("keydown.enter", lambda e: run_search())
+        ui.button("Search", icon="search", on_click=run_search) \
+            .props("outline dense no-caps")
+
+
+def _access_token() -> str:
+    """The live browser session token (a Keycloak session carries all scopes)."""
+    try:
+        return str(_api["get_token"]() or "")
+    except Exception:
+        return ""
+
+
+def _reload_page() -> None:
+    ui.run_javascript("window.location.reload()")
 
 
 def _save(state: Dict[str, Any], patch: Dict[str, Any], note: str = "") -> None:

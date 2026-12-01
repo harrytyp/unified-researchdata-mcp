@@ -24,7 +24,8 @@ USER = {'user_id': '41875c3d-785d-4c2f-a7f5-1c81e6290276', 'name': 'Martin Schra
 
 
 def stub(ok=True, raw='nomad_pat_' + 'T' * 43, reason='', who='default'):
-    def _create(user_id, name, scopes=None, expires_in_days=365, description=''):
+    def _create(user_id, name, scopes=None, expires_in_days=365, description='',
+                rotate=False):
         captured.append({'user_id': user_id, 'name': name,
                          'expires_in_days': expires_in_days})
         return {'ok': True, 'raw': raw, 'id': 'x', 'name': name} if ok \

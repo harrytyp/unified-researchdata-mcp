@@ -56,6 +56,10 @@ ALLOWED_SCOPES = set(OPERATOR_SCOPES) | {
     'datasets:read',
     'datasets:write',
     'groups:read',
+    # groups:write is what the admin page needs to add an operator to the
+    # tga-operators group. It is NOT in OPERATOR_SCOPES on purpose: an operator
+    # token must not be able to change its own group.
+    'groups:write',
     'users:read',
 }
 
