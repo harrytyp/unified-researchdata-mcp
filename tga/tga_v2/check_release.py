@@ -23,8 +23,10 @@ def check(label, cond, detail=''):
 def main():
     info = json.load(urllib.request.urlopen(FEED, timeout=40))
     print(f'== Feed ==')
-    check('Version ist 1.5.2', info['version'] == '1.5.2', info['version'])
-    check('URL zeigt auf v1.5.2', '/v1.5.2/' in info['url'], info['url'])
+    # Keine fest verdrahtete Nummer: der Feed und die URL muessen zueinander
+    # passen, sonst laedt der Updater die falsche Datei und scheitert am Hash.
+    check('URL-Tag passt zur Version', f"/v{info['version']}/" in info['url'],
+          f"Version {info['version']} vs {info['url']}")
     check('Groesse plausibel', info['size'] > 40_000_000, info['size'])
 
     print('== Download ==')
