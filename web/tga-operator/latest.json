@@ -1,6 +1,6 @@
 {
   "version": "1.5.2",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.1/TGA_Operator.exe",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.2/TGA_Operator.exe",
   "sha256": "bb980145d18ee8ac672246f7d0748856eddcbcc0928f939f8acad527cef8ca14",
   "size": 42984977,
   "notes": "Drag & drop feedback on the board (the hovered column is ringed, the dragged card dims) and the form validation shows every problem at its own field, with one screen-reader announcement and focus on the first invalid control.",
