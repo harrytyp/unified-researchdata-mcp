@@ -23,7 +23,12 @@ import sys
 from playwright.sync_api import sync_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8094/'
-OUT = os.path.join(os.environ.get('TGA_TEST_OUT', os.environ.get('TEMP', '.')), 'tga_all_out')
+# TGA_TEST_OUT zeigt direkt auf den TRIOS-Ordner der Testinstanz. Frueher wurde
+# hier blind 'tga_all_out' angehaengt - dann lag die geschriebene Datei im
+# richtigen Ordner, der Test suchte aber einen Unterordner und meldete "Datei
+# liegt nicht im TRIOS-Ordner", obwohl sie da war.
+OUT = os.environ.get('TGA_TEST_OUT') or os.path.join(
+    os.environ.get('TEMP', '.'), 'tga_all_out')
 REF = os.environ.get('TGA_REF_TSEQ', 'C:/Users/go75bel/Downloads/sample.tseq')
 fails = []
 npass = 0
@@ -299,12 +304,18 @@ def main():
         # Der Knopf steht im Kopf der Spalte "In pan" - nicht im Detail-Panel.
         # Er heisst "Download this pan (n)" und nur ohne belegten Pan
         # "Download this pan"; beide Formen muessen als vorhanden gelten.
+        # Er erscheint erst, wenn der Board-Refresh durch ist (gemessen: bis
+        # ~6 s nach dem Aufbau), deshalb gezielt auf ihn warten statt einmal
+        # zu zaehlen.
         if not pan.count():
             board_tab = page.locator('.q-tab:has-text("BOARD")')
             if board_tab.count():
                 board_tab.first.click()
                 wait_cards(page)
-            pan = page.locator('button:has-text("Download this pan")')
+            for _ in range(15):
+                if pan.count():
+                    break
+                page.wait_for_timeout(2000)
         check('"Download this pan" vorhanden', pan.count() > 0, pan.count())
         if pan.count():
             check('Knopf nennt die Anzahl im Pan', re.search(r'\(\d+\)', pan.first.inner_text()),
