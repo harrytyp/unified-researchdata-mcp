@@ -376,7 +376,13 @@ def make_card(backend: Backend, r: dict, parent=None):
                 .tooltip(_('sample_id_tooltip'))
             ui.label(r['procedure'] or '—').classes(
                 'text-xs break-words w-full text-grey-6 tga-sub')
-            make_slot_field(backend, uid, slot)
+            # The slot field belongs to the pan column only. In "In lab" and
+            # "Arrived" there is nothing to place yet: the sample has to reach the
+            # pan first, and offering the number there invited picking a slot for
+            # a sample that is still on the shelf. The '#' badge above stays on
+            # every card that holds a slot, so the information is not lost.
+            if status == 'assigned':
+                make_slot_field(backend, uid, slot)
             with ui.row().classes('items-center gap-2 w-full min-w-0 flex-wrap'):
                 ui.label(r['author']).classes(
                     'text-xs break-words min-w-0 text-grey-5 tga-sub')
