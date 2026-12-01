@@ -34,7 +34,16 @@ SEGMENT_TYPES = [
     {'id': 'isothermal', 'label': 'Isothermal (hold)'},
 ]
 SEG_LABEL = {s['id']: s['label'] for s in SEGMENT_TYPES}
-OPEN_LOGIN_JS = '(e) => { try { window.__tgaLogin = window.open("/nomad-oasis/gui", "_blank"); } catch (err) { window.location = "/nomad-oasis/gui"; } }'
+OPEN_LOGIN_JS = ('(e) => { try { window.__tgaLogin = window.open("/nomad-oasis/gui", "_blank"); } '
+                 'catch (err) {} '
+                 # No fallback to window.location: on the operator sign-in page that
+                 # navigated the page AWAY to the NOMAD GUI, so the hand-off never
+                 # happened and the app waited forever while the browser sat signed
+                 # in on the TGA overview. The poller below reloads this page as soon
+                 # as the cookie is there, so a blocked popup only means the user has
+                 # to allow it (the button can be clicked again).
+                 'if (!window.__tgaLogin) { alert("Please allow the popup: sign-in opens '
+                 'in a second tab. Then use the button again."); } }')
 
 # Wait until the Authorization cookie appears, then close the login window and
 # reload this page (the page was built before the sign-in, so it has to be

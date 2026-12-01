@@ -11,6 +11,7 @@ on_open_detail = None       # fn(upload_id)
 on_selection_change = None  # fn() — selection changed (action bar update)
 on_status_changed = None    # fn()
 on_assign_slots = None      # fn() — hand out the crucible slots (see main.py)
+on_download_pan = None      # fn() — one .tseq for everything on the pan
 on_redraw = None            # fn() — full rebuild (slot field, keyboard shortcuts)
 
 # Suchtext der Measured-Spalte. Modul-Ebene (nicht im Widget-Zustand), damit
@@ -260,6 +261,21 @@ def build_column_body(backend: Backend, status: str, col_body=None):
             ui.button(_('assign_slots'), on_click=on_assign_slots) \
                 .props('flat dense no-caps').classes('text-xs self-start tga-sub px-1') \
                 .tooltip(f"{_('slots_external_hint')}: {external_slot_range(backend.config) or '-'}")
+        # One .tseq for everything on the pan, without selecting anything. The
+        # operator works in pans, not in selections: what is in the instrument is
+        # exactly what belongs in the run, and asking him to tick the same cards
+        # first made the batch a test of the selection.
+        pan_ids = backend.pan_upload_ids() if hasattr(backend, 'pan_upload_ids') else []
+        if on_download_pan:
+            count = len(pan_ids)
+            btn = ui.button(_('download_pan').format(n=count) if count else _('download_pan_empty'),
+                            on_click=on_download_pan) \
+                .props('flat dense no-caps').classes('text-xs self-start px-1')
+            if not count:
+                # A greyed button with no reason reads as broken; enabled, the
+                # handler answers with what is missing.
+                btn.props(remove='disable')
+            btn.tooltip(_('download_pan_hint'))
         # Queue first (assigned but no slot yet), then slotted cards sorted.
         queued = [r for r in backend.uploads
                   if backend.display_status(r['upload_id'], r['has_result']) == 'assigned'
@@ -503,6 +519,14 @@ def handle_column_drop(backend: Backend, status: str, uid: str | None = None):
             ui.notify(_('pan_full'), type='negative')
             return
     else:
+        # Leaving the pan column must release the slot. Without this the card
+        # moved to "In lab" but kept its pan number, so the slot stayed occupied
+        # forever and the card still counted as being in the pan - the operator
+        # saw a card in one column and a slot taken in another. A slot IS the
+        # place in the instrument: no place, no slot.
+        if backend.slot_for(uid):
+            backend.clear_slot(uid)
+            ui.notify(f'{uid[:8]} {_("slot_released")}', type='info')
         backend.set_status(uid, status)
         ui.notify(f'{uid[:8]} → {STATUS_LABELS[status]}', type='positive')
     if on_status_changed:

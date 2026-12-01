@@ -694,7 +694,72 @@ class Backend:
         a = (self.config.get('slot_assignments') or {}).get(uid)
         return a.get('slot') if isinstance(a, dict) else None
 
-    def assign_slot(self, uid, slot):
+    def pan_upload_ids(self):
+        """Upload ids currently in the pan, ordered by pan number.
+
+        "The pan" is exactly the set of samples with a slot - that is what is
+        physically in the instrument, and it is the unit the operator works in:
+        one pan, one run. Derived from the assignments, not from a status, so
+        dragging a card between columns does not change what is loaded.
+        """
+        pairs = []
+        for uid, entry in (self.config.get('slot_assignments') or {}).items():
+            if isinstance(entry, dict) and entry.get('slot'):
+                pairs.append((str(entry['slot']), uid))
+        # '01' sorts before '10'; pad so a 3-digit label cannot jump ahead.
+        pairs.sort(key=lambda p: p[0].zfill(4))
+        return [uid for _slot, uid in pairs]
+
+    def export_pan_tseq(self):
+        """One .tseq for everything in the pan, named after the pan span.
+
+        The operator does not think in selections, he thinks in "what is on the
+        pan right now" - and that is one TRIOS run. Requiring him to select the
+        right cards first made the batch a test of the selection, not a tool.
+        """
+        return self.export_batch_tseq(self.pan_upload_ids())
+
+    def prune_orphan_slots(self, live_ids):
+        """Forget slot assignments whose upload is not in `live_ids`.
+
+        Such an entry blocks a pan position forever: the slot reports as taken,
+        and the card on which one could release it does not exist any more, so
+        the operator sees "slot 01 is taken" for an empty position with no way
+        out. Called from refresh, so it needs no user action.
+        """
+        assignments = self.config.get('slot_assignments') or {}
+        orphans = [uid for uid in assignments if uid not in live_ids]
+        if not orphans:
+            return []
+        for uid in orphans:
+            assignments.pop(uid, None)
+            (self.config.get('sample_status') or {}).pop(uid, None)
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not prune orphan slots: {e}', 'err')
+        freed = ', '.join(assignments and [str(o[:8]) for o in orphans] or orphans)
+        self.log(f'Freed {len(orphans)} pan slot(s) whose upload is gone: {freed}', 'ok')
+        return orphans
+
+
+    def assign_slot(self, uid, slot, force=False):
+        """Put a sample in a pan position.
+
+        A position can only hold one sample: assigning 01 while another upload
+        holds 01 would leave two cards pointing at the same place in the
+        instrument, and TRIOS would load whichever came last. So a collision is
+        refused unless the caller explicitly forces it - and then the previous
+        owner is released in the same write, never left behind as a phantom
+        that keeps the slot looking occupied.
+        """
+        slot = str(slot).zfill(2) if str(slot).isdigit() else str(slot)
+        owner = self.slot_owner(slot)
+        if owner and owner != uid and not force:
+            return {'ok': False, 'reason': 'taken', 'owner': owner,
+                    'owner_sample': self.sample_of(owner)}
+        if owner and owner != uid and force:
+            self.config.get('slot_assignments', {}).pop(owner, None)
         self.config.setdefault('slot_assignments', {})[uid] = {
             'slot': slot, 'ts': datetime.now().isoformat(timespec='seconds')}
         # Placing a sample in the pan means it is 'assigned' — this overrides
@@ -710,6 +775,7 @@ class Backend:
         # Without this the folder keeps "<sample>.tprc" AND "<slot>_<sample>.tprc"
         # for the same sample, and TRIOS shows the method twice.
         self._rename_tprc_for_slot(uid, slot)
+        return {'ok': True}
 
     def _rename_tprc_for_slot(self, uid, slot):
         """Rename the downloaded .tprc to `<slot>_<sample>.tprc` in place.
@@ -1160,6 +1226,13 @@ class Backend:
                 results = list(pool.map(self._enrich_upload, uploads))
             rows = [r for r in results if r]
             self.uploads = rows
+            # Drop slot assignments whose upload no longer exists. They are left
+            # behind by deleted uploads, failed test runs or a different server,
+            # and they are invisible: there is no card to release the slot on, so
+            # the pan reports "slot 01 is taken" for a position that is empty and
+            # nobody can clear it from the UI. Pruning here keeps the pan honest
+            # without the operator having to know the app's config file.
+            self.prune_orphan_slots({r['upload_id'] for r in rows})
             self.refreshing = False
             self.log(f'Refresh: {len(rows)} TGA upload(s)', 'ok')
             return rows

@@ -187,7 +187,24 @@ def _needs_login(user: Optional[dict], what: str = "This page") -> bool:
             ui.button("Sign in to NOMAD", icon="login") \
                 .on("click", js_handler=_api.get("open_login_js", "")) \
                 .props("unelevated size=lg").classes("tga-cta")
+    # Poll for the cookie and reload once it changes. Without this the page stays
+    # on the sign-in card forever after a successful login: the form's own pages
+    # set the poller up themselves, but a page built through this helper did not,
+    # so the browser was signed in and the page still asked.
+    _start_auth_poll()
     return True
+
+
+def _start_auth_poll() -> None:
+    """Reload this page once the browser holds a NOMAD token.
+
+    `ui.run_javascript`, not a <script> in the body: HTML added to an
+    already-loaded page does not execute, so a poller added that way never runs
+    and nothing reports it.
+    """
+    poll = _api.get("auth_poll_js") or ""
+    if poll:
+        ui.run_javascript(poll)
 
 
 def _gui_url(upload_id: str, entry_id: str = "") -> str:

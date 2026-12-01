@@ -1,9 +1,9 @@
 {
-  "version": "1.5.0",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.0/TGA_Operator.exe",
-  "sha256": "5d889e4cb42273f3a4347d4e83b3f15b96a77aebb388bc604ce0984429d159bf",
-  "size": 42983232,
-  "notes": "The PIN is gone. The operator signs in with their own NOMAD account: the app opens a browser window, the TGA form on the NOMAD origin confirms who that is and hands a scoped token back to the app, which then works as that person. Every comment, upload and NOMAD entry carries the real account instead of a name somebody picked from a list. Signing in again stays one click, and signing out keeps the token so it does not have to be minted twice. Also in this build: the pan-number field appears only on cards in the pan column.",
+  "version": "1.5.1",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.1/TGA_Operator.exe",
+  "sha256": "b87527cb56f81697c4b8dcf9b91e6b7a735a2140b26cac46e3cad17150270292",
+  "size": 42997602,
+  "notes": "Two slot bugs and one missing download. A card dragged out of the pan now releases its pan number, so a position cannot stay occupied by a sample that is no longer in the instrument. Slot assignments whose upload is gone (deleted, failed test run) are pruned on refresh - they used to block a pan position forever with no card left to free it. Assigning a taken position is refused instead of silently overwriting the previous owner. New: \"Download this pan\" writes one .tseq for everything in the pan, in pan order, without selecting anything first. The batch module is now actually inside the packaged app - it was missing there, so the export answered \"tseq_builder.py not found\".",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.0"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.1"
 }

@@ -102,6 +102,14 @@ STRINGS = {
     'selected': {'en': 'selected', 'de': 'ausgewählt'},
     'dl_tprc': {'en': '⬇ Load .tprc', 'de': '⬇ .tprc laden'},
     'batch_tseq': {'en': 'Batch .tseq', 'de': 'Batch .tseq'},
+    # One .tseq for the whole pan, no selection needed. The operator works in
+    # pans: what is in the instrument is exactly what belongs in one run.
+    'download_pan': {'en': 'Download this pan ({n})', 'de': 'Diesen Pan laden ({n})'},
+    'download_pan_empty': {'en': 'Download this pan', 'de': 'Diesen Pan laden'},
+    'download_pan_hint': {'en': 'One .tseq for every sample in the pan, in pan order',
+                          'de': 'Eine .tseq fuer alle Proben im Pan, in Pan-Reihenfolge'},
+    'download_pan_no_slot': {'en': 'Nothing is in the pan yet - assign a slot first',
+                             'de': 'Im Pan liegt noch nichts - zuerst einen Slot vergeben'},
     'batch_done': {'en': 'Batch written: {name} ({n} procedures)',
                    'de': 'Batch geschrieben: {name} ({n} Ablaeufe)'},
     'assign_slots': {'en': '◫ Assign slots', 'de': '◫ Slots zuweisen'},
@@ -151,6 +159,7 @@ STRINGS = {
     'conn_failed': {'en': 'Connection failed: ', 'de': 'Verbindung fehlgeschlagen: '},
     'uploads': {'en': 'uploads', 'de': 'Uploads'},
     'no_upload_id': {'en': 'No upload dragged', 'de': 'Kein Upload mitgezogen'},
+    'slot_released': {'en': 'released its pan slot', 'de': 'hat den Pan-Slot freigegeben'},
     'stays_slot': {'en': 'stays in slot', 'de': 'bleibt in Slot'},
     'pan_full': {'en': 'Pan is full', 'de': 'Pan ist voll'},
     'to_slot_auto': {'en': '(auto)', 'de': '(auto)'},
@@ -472,6 +481,25 @@ async def action_export_batch():
                       type='positive')
         else:
             ui.notify(result.get('reason') or 'Batch export failed', type='warning')
+        redraw_all()
+    finally:
+        set_actions_enabled(True)
+
+
+async def action_download_pan():
+    """One .tseq for the pan, in pan order - no selection required."""
+    set_actions_enabled(False)
+    try:
+        if not backend.pan_upload_ids():
+            ui.notify(_('download_pan_no_slot'), type='warning')
+            return
+        result = await run.io_bound(backend.export_pan_tseq)
+        if result.get('ok'):
+            ui.notify(_('batch_done').format(n=result['count'],
+                                             name=Path(result['file']).name),
+                      type='positive')
+        else:
+            ui.notify(result.get('reason') or 'Pan export failed', type='warning')
         redraw_all()
     finally:
         set_actions_enabled(True)
@@ -1289,6 +1317,7 @@ def index():
     ui_board.on_redraw = redraw_all
     ui_board.on_status_changed = redraw_all
     ui_board.on_assign_slots = action_assign_slots
+    ui_board.on_download_pan = action_download_pan
     ui_list.on_open_detail = open_detail
     ui_list.on_selection_change = update_action_bar
     ui_detail.on_status_changed = redraw_all
