@@ -197,6 +197,38 @@ for label, title, slot, segs in SHAPES:
     checks.append((f'parses back: {label} ({want} segment(s))', ok,
                    f'got {len(types)} segments: {types}'))
 
+print('\n== the parser sees every block, not just the second one ==')
+# The parser used to start looking for the first SGMT at a fixed offset of 88.
+# A block the app builds sits at 74, so block 1 was skipped and a file with one
+# segment parsed as zero (a two-segment file as one) - the reader, not the
+# writer, was wrong. Count every shape against what was put in.
+COUNTS = [(1, [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]),
+          (2, [{'type': 'ramp', 'end_temp': 400.0, 'rate': 5.0},
+               {'type': 'isothermal', 'duration_min': 30.0}]),
+          (2, [{'type': 'ramp', 'end_temp': 600.0, 'rate': 20.0},
+               {'type': 'ramp', 'end_temp': 50.0, 'rate': 20.0}]),
+          (3, [{'type': 'ramp', 'end_temp': 100.0, 'rate': 5.0},
+               {'type': 'isothermal', 'duration_min': 10.0},
+               {'type': 'mass_flow', 'flow_rate': 200.0}])]
+for want, segs in COUNTS:
+    data = build_tseq([{'sample_name': 'S', 'procedure_name': 'X', 'slot': '01',
+                        'segments': segs}])
+    p = os.path.join(tempfile.mkdtemp(prefix='count_'), 'c.tprc')
+    with open(p, 'wb') as f:
+        f.write(split_to_tprc(data)[0])
+    got = len(parse_tprc(p)['segments'])
+    checks.append((f'parser counts {want} segment(s) as {want}', got == want,
+                   f'parsed {got}'))
+
+# And the reference file: 2 segments in record 0, 1 in record 1.
+for i, want in ((0, 2), (1, 1)):
+    p = os.path.join(tempfile.mkdtemp(prefix='ref_'), 'r.tprc')
+    with open(p, 'wb') as f:
+        f.write(ref[i]['raw'])
+    got = len(parse_tprc(p)['segments'])
+    checks.append((f'instrument record {i} reads as {want} segment(s)',
+                   got == want, f'parsed {got}'))
+
 
 print('\n== empty input ==')
 try:

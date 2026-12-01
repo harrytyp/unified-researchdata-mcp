@@ -433,12 +433,17 @@ def parse_tprc(path: str) -> Dict:
     # header area (~offset 88+), read the length field before it, and take
     # every procedure-type SGMT block inside [start, start+region_len).
     lt = data.find(b'\x0cLengthTagged')
-    # first standalone SGMT in the block area (after header GUIDs ~off 44-88)
-    first = -1
-    pos = 88
+    # first SGMT block: it starts right after the 4-byte region length, and the
+    # region ends at LengthTagged. Do NOT start the search at a fixed offset - the
+    # first block sits at 74 in a record the app builds (the historic 88 assumed a
+    # longer header), so a search from 88 skipped block 1 entirely and reported
+    # one segment less than the file carries: a 1-segment file parsed as 0, a
+    # 2-segment file as 1.
+    bound = lt if lt >= 0 else len(data)
+    first, pos = -1, 0
     while True:
         pos = data.find(b'SGMT', pos)
-        if pos < 0 or (lt >= 0 and pos >= lt):
+        if pos < 0 or pos >= bound:
             break
         first = pos
         break
