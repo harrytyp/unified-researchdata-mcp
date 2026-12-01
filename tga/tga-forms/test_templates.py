@@ -45,10 +45,13 @@ segments = [{'type': 'ramp', 'end_temp': 600, 'rate': 10,
 
 print('== 1. snapshot keeps the reusable part only ==')
 snap = templates.snapshot(form, segments)
-for kept in ('crucible_type', 'gas_flow_rate', 'procedure_name', 'comments', 'metallic'):
+for kept in ('crucible_type', 'procedure_name', 'comments', 'metallic'):
     check(f'keeps {kept}', kept in snap, snap.get(kept))
 for dropped in ('sample_name', 'sample_mass', 'rules_ack', 'consulted',
-                'requester_email', 'notify_requester', 'last_suggestion'):
+                'requester_email', 'notify_requester', 'last_suggestion',
+                # Die Purge-Fluesse sind die Einstellung des Labors in der
+                # Bediener-App - kein Teil eines wiederverwendbaren Antrags.
+                'gas_flow_rate', 'balance_flow_rate'):
     check(f'drops {dropped}', dropped not in snap)
 check('keeps the segments', len(snap['segments']) == 1, snap['segments'])
 

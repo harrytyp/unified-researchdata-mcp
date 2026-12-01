@@ -31,6 +31,9 @@ T_RAMP = 0x06       # 20 B: SGMT + type + flags + id + end_temp(LE@+12) + rate(L
 T_ISO = 0x04        # 16 B: duration_min at +12 (LE)
 T_MASSFLOW = 0x0E   # 16 B: flow_rate at +12 (LE)
 T_BALFLOW = 0x13    # 16 B: flow_rate at +12 (LE)
+# Block ids start here in a real instrument program and run up sequentially.
+# They are never referenced elsewhere in the file (verified on exp4955.tprc).
+FIRST_BLOCK_ID = 903
 BLOCK_FLAGS = {
     T_RAMP: b'\x00\x03\x00',
     T_ISO: b'\x00\x03\x00',
@@ -366,23 +369,9 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     # export: 903, 904, 905...). Counting them up per EMITTED block matters -
     # reserving a fixed stride per segment shifted the ids by 2 as soon as no
     # flow blocks were written, which broke the byte-for-byte comparison.
-    bid = 903
-    # The purge flows belong to every step: in a real instrument program
-    # (legacy/tprc-testoutputs/exp4955.tprc) each temperature step is preceded
-    # by a MassFlow + BalanceFlow pair. Measured there: MassFlow 200,
-    # BalanceFlow 200, Isotherm, MassFlow 40, BalanceFlow 40, Ramp, ... - so a
-    # run without them shows no pre-flow in TRIOS at all.
-    flows = params.get('flows') or {}
-    sample_flow = flows.get('sample')
-    balance_flow = flows.get('balance')
+    bid = FIRST_BLOCK_ID
     for seg in segments:
         seg_type = (seg.get('type') or 'Ramp').lower()
-        if seg_type in ('ramp', 'isothermal') and sample_flow is not None:
-            blocks += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
-            bid += 1
-            if balance_flow is not None:
-                blocks += _make_sgmt_block(T_BALFLOW, bid, float(balance_flow))
-                bid += 1
         if seg_type == 'ramp':
             blocks += _make_sgmt_block(T_RAMP, bid,
                                        float(seg['end_temp']), float(seg['rate']))
@@ -401,7 +390,6 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
         struct.pack_into('<I', data, len_field_pos, block_len)
         c_len = struct.unpack_from('<I', data, 36)[0]
         struct.pack_into('<I', data, 36, c_len + block_len)
-
     # ── 5. Patch gas atmosphere in TLV strings ──
     gas = params.get('gas_atmosphere', 'Nitrogen')
     if gas:
@@ -422,6 +410,95 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
         struct.pack_into('<I', data, _payload_start(data),
                          struct.unpack_from('<I', data, _payload_start(data))[0] + grew)
 
+    # ── 7. Purge flows, when the caller supplies them ──
+    # The operator app owns these values (its Settings), so it usually calls
+    # apply_flows() itself after downloading, for the single .tprc and for the
+    # batch alike. Passing `flows` here is the shortcut for a builder that
+    # builds for the instrument directly.
+    flows = params.get('flows') or {}
+    if flows.get('sample') is not None or flows.get('balance') is not None:
+        return apply_flows(bytes(data), flows.get('sample'), flows.get('balance'))
+
+    return bytes(data)
+
+
+def apply_flows(tprc: bytes, sample_flow: Optional[float] = None,
+                balance_flow: Optional[float] = None) -> bytes:
+    """Put the purge flow pair in front of every temperature step.
+
+    A .tprc that arrives from the server carries only the temperature program.
+    The purge flows are the LAB's instrument setup, and they live in exactly one
+    place: the operator app's Settings. So the app applies them here, on the way
+    to the TRIOS folder - for the batch export and for a single download alike.
+
+    Returning the input unchanged when no flow is given keeps the byte-for-byte
+    layout of a program without flows intact (that is the shape the known-good
+    device file has).
+
+    Measured on a real instrument program (legacy/tprc-testoutputs/exp4955.tprc):
+    a MassFlow + BalanceFlow pair precedes each step, block ids run sequentially
+    from 903, and the ids are never referenced elsewhere in the file.
+    """
+    if sample_flow is None and balance_flow is None:
+        return tprc
+
+    data = bytearray(tprc)
+    lt = data.find(b'\x0cLengthTagged')
+    if lt < 0:
+        return tprc
+
+    # The region length field sits directly in front of the FIRST block, not in
+    # front of LengthTagged - measured on a device record: field at 70, blocks
+    # 74..110, LengthTagged at 110. Reading it at lt-4 landed in the middle of
+    # the last block and produced a nonsense length.
+    first = data.find(b'SGMT')
+    if 0 <= first < lt:
+        len_field_pos, start = first - 4, first
+        region = struct.unpack_from('<I', data, len_field_pos)[0]
+        end = min(start + region, lt)
+    else:
+        # No blocks yet: the pair goes in right before LengthTagged.
+        len_field_pos, region = lt - 4, 0
+        start = end = lt
+
+    # Read the existing blocks as-is (their bytes are already correct).
+    blocks, off = [], start
+    while off + 16 <= end:
+        seg_type = data[off + 4]
+        size = 20 if seg_type == T_RAMP else 16
+        if off + size > end:
+            break
+        blocks.append((seg_type, bytes(data[off:off + size])))
+        off += size
+
+    # Idempotent: a file that already carries a MassFlow block gets nothing
+    # added. Without this a second call (a re-download, a retry) would stack a
+    # second pair in front of every step.
+    if any(seg_type == T_MASSFLOW for seg_type, _ in blocks):
+        return tprc
+
+    # Renumber sequentially and insert the flow pair before each temperature
+    # step - the order the instrument itself writes them in.
+    out = bytearray()
+    bid = FIRST_BLOCK_ID
+    for seg_type, block in blocks:
+        if seg_type in (T_RAMP, T_ISO):
+            if sample_flow is not None:
+                out += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
+                bid += 1
+            if balance_flow is not None:
+                out += _make_sgmt_block(T_BALFLOW, bid, float(balance_flow))
+                bid += 1
+        block = bytearray(block)
+        struct.pack_into('<I', block, 8, bid)
+        bid += 1
+        out += block
+
+    data[start:end] = out
+    new_region = len(out)
+    struct.pack_into('<I', data, len_field_pos, new_region)
+    struct.pack_into('<I', data, 36,  # container length in the record header
+                     struct.unpack_from('<I', data, 36)[0] - region + new_region)
     return bytes(data)
 
 

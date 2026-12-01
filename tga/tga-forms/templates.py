@@ -34,7 +34,9 @@ TEMPLATES_FILE = os.path.join(DATA_DIR, "templates.json")
 
 # Form keys a template stores. Everything else is per-sample or a confirmation.
 KEPT_KEYS = (
-    "crucible_type", "gas_atmosphere", "gas_flow_rate", "balance_flow_rate",
+    # Kein gas_flow_rate/balance_flow_rate: die Purge-Fluesse sind
+    # die Einstellung des Labors in der Bediener-App, nicht Teil des Antrags.
+    "crucible_type", "gas_atmosphere",
     "procedure_name", "comments",
     "mass_unit", "temp_unit", "rate_unit", "time_unit", "flow_unit",
     "metallic", "ms_coupling",
@@ -207,8 +209,8 @@ def from_nomad_entry(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     sample = data.get("sample") if isinstance(data.get("sample"), dict) else {}
 
     form: Dict[str, Any] = {}
-    for key in ("crucible_type", "gas_atmosphere", "gas_flow_rate",
-                "balance_flow_rate", "procedure_name", "comments",
+    for key in ("crucible_type", "gas_atmosphere",
+                "procedure_name", "comments",
                 "metallic", "ms_coupling"):
         if data.get(key) not in (None, ""):
             form[key] = data[key]

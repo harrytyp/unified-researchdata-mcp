@@ -165,7 +165,9 @@ def default_form() -> dict:
         # by the operators, not by the requester, so the form carries no pan
         # number - and no sample mass: the operator weighs the sample.
         'gas_atmosphere': 'N2',
-        'gas_flow_rate': LAB_SAMPLE_FLOW, 'balance_flow_rate': LAB_BALANCE_FLOW,
+        # Keine Fluss-Werte im Antrag: die Purge-Fluesse sind die Einstellung
+        # des Labors und werden von der Bediener-App beim Export in den
+        # TRIOS-Ordner eingesetzt (tprc_builder.apply_flows).
         # procedure_name is left empty on purpose: it is suggested from the
         # segments (see update_method_suggestion) unless the user edits it.
         'procedure_name': '', 'last_suggestion': '', 'comments': '',

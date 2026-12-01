@@ -401,7 +401,11 @@ def build_archive(form: Dict[str, Any]) -> Dict[str, Any]:
     temp_unit = form.get('temp_unit') or '°C'
     rate_unit = form.get('rate_unit') or '°C/min'
     time_unit = form.get('time_unit') or 'min'
-    flow_unit = form.get('flow_unit') or 'mL/min'
+    # flow_unit wird nicht mehr aus dem Formular gelesen: die Purge-Fluesse
+    # kommen aus den Settings der Bediener-App, nicht aus dem Antrag. Nur ein
+    # Alt-Segment (mass_flow/balance_flow aus einer alten Sitzung) braucht noch
+    # eine Einheit - und die ist die Labor-Einheit.
+    flow_unit = 'mL/min'
 
     segments = []
     for seg in form.get('segments') or []:
@@ -452,11 +456,12 @@ def build_archive(form: Dict[str, Any]) -> Dict[str, Any]:
         sample['operator'] = form['operator']
     if sample:
         data['sample'] = sample
-    for key, kind in (('gas_flow_rate', 'flow'), ('balance_flow_rate', 'flow')):
-        if form.get(key) not in (None, ''):
-            value = to_canonical(kind, form.get(key), flow_unit)
-            if value is not None:
-                data[key] = value
+    # Die Purge-Fluesse werden hier NICHT mehr geschrieben. Es gibt genau einen
+    # Ort dafuer: die Settings der Bediener-App. Sie setzt das MassFlow/
+    # BalanceFlow-Paar beim Export in den TRIOS-Ordner ein (auch in die
+    # Einzel-.tprc) - so kann ein Antrag die Labor-Einstellung nicht
+    # ueberschreiben und es gibt keine zweite Wahrheit.
+    # (tprc_builder.apply_flows)
     # requester_email is stored with the request: NOMAD's user record
     # carries no address in this Oasis, so this is the only way to reach
     # the person who asked for the measurement.

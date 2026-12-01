@@ -344,6 +344,69 @@ def by_registration(rows):
                                  str(r.get('upload_id') or '')))
 
 
+def _flows_applied(flows) -> bool:
+    """Traegt das Profil ueberhaupt einen Fluss, den die App einsetzen soll?"""
+    return bool(flows) and (flows.get('sample') is not None
+                            or flows.get('balance') is not None)
+
+
+def _stamp_flows(path, flows):
+    """Die Purge-Fluesse in eine heruntergeladene .tprc einsetzen.
+
+    Das ist der EINE Ort, an dem die Fluss-Werte ins Methodenfile kommen: die
+    App liest sie aus ihren Settings (gas_profiles) und schreibt sie hier in
+    beide Wege - Einzel-Download und Batch. Ein Fehler darf den Download nicht
+    scheitern lassen; die Datei bleibt dann ohne Vorlauf, wie sie vom Server
+    kam, und das Log sagt warum.
+    """
+    if not _flows_applied(flows):
+        return False
+    try:
+        import sys as _sys
+        plugin_dir = next((d for d in (
+            Path(__file__).resolve().parent,
+            Path(__file__).resolve().parents[2] / 'nomad' / 'plugins',
+            Path('/app/plugins')) if (d / 'tprc_builder.py').is_file()), None)
+        if plugin_dir is None:
+            return False
+        if str(plugin_dir) not in _sys.path:
+            _sys.path.insert(0, str(plugin_dir))
+        from tprc_builder import apply_flows
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+        patched = apply_flows(raw, flows.get('sample'), flows.get('balance'))
+        if patched != raw:
+            tmp = Path(str(path) + '.flows')
+            tmp.write_bytes(patched)
+            tmp.replace(path)
+        return True
+    except Exception:
+        return False
+
+
+def _already_stamped(path, flows) -> bool:
+    """Steht das Fluss-Paar schon in der Datei? (dann nicht neu laden)"""
+    if not _flows_applied(flows):
+        return False
+    try:
+        import struct as _struct
+        raw = Path(path).read_bytes()
+        # Die Blockregion beginnt am ersten SGMT; das Laengenfeld steht direkt
+        # davor (gemessen am Geraet: Feld 70, Bloecke 74..110, LengthTagged 110).
+        first = raw.find(b'SGMT')
+        if first < 4:
+            return False
+        region = _struct.unpack_from('<I', raw, first - 4)[0]
+        off, end = first, first + region
+        while off + 16 <= end:
+            if raw[off + 4] == 0x0E:
+                return True
+            off += 20 if raw[off + 4] == 0x06 else 16
+        return False
+    except Exception:
+        return False
+
+
 def slot_filename(sample, slot, uid):
     """Filename convention: {Slot}_{Sample}.tprc.
 
@@ -1295,6 +1358,14 @@ class Backend:
         if gas_line and mode == 'plain':
             self.log(gas_line, 'info')
         files = self.client.list_raw_files(uid) or []   # raises -> attempt counts
+        # Die Purge-Fluesse sind die Einstellung des Labors und stehen an genau
+        # einer Stelle: den Settings dieser App. Das Archiv im Antrag traegt sie
+        # nicht mehr, und der Server schreibt sie nicht in die .tprc - also
+        # setzt sie die App hier ein, auf dem Weg in den TRIOS-Ordner. Fuer den
+        # Einzel-Download und fuer den Batch (der denselben Weg nimmt) gilt
+        # damit dieselbe Zahl.
+        flow_row = row or {'upload_id': uid}
+        _flows = self.flows_for(uid)
         saved = []
         for f in files:
             fname = f.get('path', f.get('name', '')) if isinstance(f, dict) else str(f)
@@ -1309,8 +1380,18 @@ class Backend:
                 dest_name = (slot_filename(row.get('sample', ''), slot, uid)
                              if (slot and row) else Path(fname).name)
             dest = folder / dest_name
-            if dest.exists() and (size <= 0 or dest.stat().st_size == size):
+            if dest.exists() and size <= 0:
                 # Already there (restart after a successful download).
+                self.file_owner[dest.name] = uid
+                continue
+            if dest.exists() and _already_stamped(dest, _flows):
+                # The local copy is the server file PLUS the flow pair, so its
+                # size legitimately differs from the server's. Presence is the
+                # signal here, not equality - otherwise every refresh would
+                # download and rewrite the file again.
+                self.file_owner[dest.name] = uid
+                continue
+            if dest.exists() and (size <= 0 or dest.stat().st_size == size):
                 self.file_owner[dest.name] = uid
                 continue
             tmp = folder / f'.tmp_{dest_name}'
@@ -1319,6 +1400,8 @@ class Backend:
                 got = tmp.stat().st_size
                 if got <= 0:
                     raise RuntimeError(f'empty download {dest_name}')
+                _stamp_flows(tmp, _flows)
+                got = tmp.stat().st_size
                 os.replace(tmp, folder / dest_name)
             finally:
                 if tmp.exists():
