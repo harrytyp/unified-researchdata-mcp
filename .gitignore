@@ -9,6 +9,10 @@ tga/build2/
 tga/build_fixed/
 tga/dist_fixed/
 tga/*.spec
+# The PyInstaller output of tga_v2: 43 MB per build, and the released EXE lives
+# on the GitHub release, not in git history.
+tga/tga_v2/build/
+tga/tga_v2/dist/
 
 # NOMAD secrets
 nomad/plugins/elab_key.txt
