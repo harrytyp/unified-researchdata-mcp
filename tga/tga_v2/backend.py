@@ -723,10 +723,10 @@ class Backend:
             # The purge flows are set in the app's Settings (gas_profiles per
             # gas, plus the reserve flow). Without handing them to the builder
             # the .tseq carried ONLY temperature steps: TRIOS then shows no
-            # pre-flow for the run, because in a real instrument program the
-            # MassFlow/BalanceFlow blocks stand in front of every step. The
-            # values were correct in the Settings all along - they just never
-            # reached the file.
+            # pre-flow for the run. DIT-292: apply_flows writes the
+            # MassFlow/BalanceFlow pair ONCE, at the start of the program -
+            # not in front of every step. The values were correct in the
+            # Settings all along - they just never reached the file.
             flows = self.flows_for(uid)
             procedures.append({
                 'sample_name': r.get('sample') or f'exp{uid[:8]}',
