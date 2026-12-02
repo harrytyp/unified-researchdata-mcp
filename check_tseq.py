@@ -204,29 +204,38 @@ for label, title, slot, segs in SHAPES:
                    f'got {len(types)} segments: {types}'))
 
 print('\n== the pan number reaches the name TRIOS shows ==')
-# TRIOS reads the method name from the title field AND from the .tri path
-# (measured on a real export: '<data dir>\<method>.tri'). Writing a placeholder
-# path there kept the pan number out of the list even though the title carried
-# it, which is exactly the bug this checks.
+# DIT-291: TRIOS lists "Pan <n> - <sample>" - the pan number WITHOUT a leading
+# zero, followed by the SAMPLE name (not the procedure). The name has to stay in
+# the .tri path (that is what TRIOS lists; measured on a real export:
+# '<data dir>\<method>.tri'), and the title field at payload+16 must stay empty
+# (four zero bytes) exactly like the loadable device export: writing a title
+# there shifts the $-GUID text and TRIOS rejects the batch with
+# "Guid should contain 32 digits with 4 dashes".
 import re as _re
-for slot, want in (('01', '01 - Ramp 600'), ('7', '07 - Ramp 600'),
-                   ('12', '12 - Ramp 600')):
-    data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
+for slot, sample, want in (('01', 'Probe 1', 'Pan 1 - Probe 1'),
+                           ('7', 'Probe 1', 'Pan 7 - Probe 1'),
+                           ('12', 'Kollidon', 'Pan 12 - Kollidon')):
+    data = build_tseq([{'sample_name': sample, 'procedure_name': 'Ramp 600',
                         'slot': slot,
                         'segments': [{'type': 'ramp', 'end_temp': 600.0,
                                       'rate': 10.0}]}])
     rec = split_to_tprc(data)[0]
     ps = _payload_start(rec)
-    # Das Titelfeld bleibt leer (vier Nullbytes) - genau wie im ladbaren
-    # Geraeteexport. Ein Titel dort verschiebt die Text-GUID und TRIOS meldet
-    # "Guid should contain 32 digits".
     title_field = rec[ps + 16:ps + 20]
     tri = [t.decode('ascii', 'replace')
            for t in _re.findall(rb'[ -~]{6,}\.tri', rec)]
     checks.append((f'slot {slot}: title field empty like the device export',
                    title_field == bytes(4), f'{title_field.hex()}'))
-    checks.append((f'slot {slot}: .tri path carries the pan',
+    checks.append((f'slot {slot}: .tri path carries "{want}"',
                    bool(tri) and want in tri[0], f'{tri[:1]}'))
+
+# Without a sample name the procedure is the fallback, still with the pan.
+data = build_tseq([{'procedure_name': 'Ramp 600', 'slot': '01',
+                    'segments': [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]}])
+rec = split_to_tprc(data)[0]
+tri = [t.decode('ascii', 'replace') for t in _re.findall(rb'[ -~]{6,}\.tri', rec)]
+checks.append(('no sample name: pan + procedure fallback',
+               bool(tri) and 'Pan 1 - Ramp 600' in tri[0], tri[:1]))
 
 # No pan, no prefix, and the path must not invent one either.
 data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',

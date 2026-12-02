@@ -199,8 +199,13 @@ def build_record(procedure: Dict, sequence: int = 1,
     """One batch record from a procedure dict (same shape as ``build_tprc``)."""
     from tprc_builder import build_tprc
 
+    # Keep the raw sample name: the method name is built from it (DIT-291), and
+    # an absent sample has to fall back to the procedure name - not to the
+    # placeholder 'Sample'. build_tprc still writes 'Sample' into the
+    # <SAMPLENAME> field when none was supplied.
+    sample_name = procedure.get('sample_name') or procedure.get('sample') or ''
     params = {
-        'sample_name': procedure.get('sample_name') or procedure.get('sample') or 'Sample',
+        'sample_name': sample_name,
         'procedure_name': procedure.get('procedure_name') or '',
         'gas_atmosphere': procedure.get('gas_atmosphere') or 'Nitrogen',
         'slot': procedure.get('slot') or procedure.get('pan_number'),
@@ -218,12 +223,14 @@ def build_record(procedure: Dict, sequence: int = 1,
     if len(rec) < OFF_SEQ + 1:
         raise ValueError('record too short to carry its identity')
 
-    # The title TRIOS shows lives in TWO places: the title field (written by
-    # build_tprc, carrying "NN - <name>") and the .tri path. Both must name the
-    # same method - writing a placeholder path there is why the pan number never
-    # appeared in the list.
+    # The name TRIOS shows lives in TWO places: the title field (written by
+    # build_tprc) and the .tri path. Both must name the same method - writing a
+    # placeholder path there is why the pan number never appeared in the list.
+    # DIT-291: the name is "Pan <n> - <sample>", so the sample name has to go
+    # through the same with_slot() call as it did in build_tprc.
     from tprc_builder import with_slot
-    title = with_slot(params['procedure_name'], params.get('slot')).strip()
+    title = with_slot(params['procedure_name'], params.get('slot'),
+                      sample_name=sample_name).strip()
     data_dir = (procedure.get('data_dir') or data_dir or DEFAULT_DATA_DIR)
     tri_path = (procedure.get('tri_path') or tri_path
                 or _tri_path_for(data_dir, title.encode('ascii', errors='replace')))
