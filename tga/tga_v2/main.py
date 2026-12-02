@@ -1200,7 +1200,7 @@ def toggle_detail(open_state=None):
 
 async def _auto_fit_detail():
     """Small window → collapse the detail panel so all tabs + content fit.
-    The user can still open it per card-click or the header button."""
+    The user can still open it per card-click or the toolbar button."""
     try:
         w = await ui.context.client.run_javascript('window.innerWidth')
         if isinstance(w, (int, float)) and w < 1150:
@@ -1221,7 +1221,7 @@ def _update_url():
 
 
 def build_update_banner(info):
-    """Header badge for a newer release (built once per page)."""
+    """Toolbar badge for a newer release (built once per page)."""
     box = refs.get('update_box')
     if box is None:
         return
@@ -1229,7 +1229,7 @@ def build_update_banner(info):
     with box:
         btn = ui.button(_('update_avail'), on_click=lambda: open_update_dialog(info)) \
             .props('color=amber unelevated dense icon=system_update')
-        ui.label(f"v{info.get('version', '?')}").classes('text-xs font-mono text-white')
+        ui.label(f"v{info.get('version', '?')}").classes('text-xs font-mono tga-title')
         if info.get('notes'):
             btn.tooltip(info['notes'])
 
@@ -1295,35 +1295,13 @@ def index():
     from ui_common import set_i18n
     set_i18n(STRINGS, backend.config.get('language', 'en'))
     # Detail panel starts COLLAPSED — it opens on card click (open_detail)
-    # or via the header chevron. An open-but-empty panel at startup just
+    # or via the toolbar chevron. An open-but-empty panel at startup just
     # wastes half the window ("warum öffnet es mit der detailsicht
     # eingeblendet aber ohne etwas ausgewählt?").
     refs.setdefault('detail_open', False)
-    # Header
-    with ui.header().classes('items-center justify-between px-4'):
-        with ui.row().classes('items-center gap-2'):
-            ui.icon('science').classes('text-primary')
-            ui.label('TGA Operator').classes('text-lg font-bold text-white')
-        with ui.row().classes('items-center gap-3'):
-            refs['update_box'] = ui.row().classes('items-center gap-2')
-            refs['sync_box'] = ui.row().classes('items-center gap-2')
-            # Who is working: the audit trail starts here, so it is always visible.
-            # The name stays in the header; sign-out moved down to the toolbar
-            # (DIT-295). A long name truncates instead of pushing the header
-            # controls off the edge.
-            with ui.row().classes('items-center gap-1 px-2 py-1 rounded min-w-0 '
-                                  'bg-white/10 tga-operator-chip'):
-                ui.icon('badge').classes('text-white text-base')
-                ui.label(str(backend.current_operator() or '')).classes(
-                    'text-sm text-white font-bold tga-operator-name '
-                    'truncate max-w-[18rem]')
-            ui.button('', on_click=do_refresh).props('icon=refresh flat round dense text-white')
-            refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
-                .props('icon=chevron_right flat round dense text-white') \
-                .tooltip('Detail-Panel ein/aus')
-            # One global dark-mode element; the SETTINGS switch writes to the
-            # config (persisted) and this element applies it. (Header toggle
-            # removed per user request — settings is the single place.)
+    # DIT-296: no title band. The window title already names the app, so the
+    # blue header is gone; the operator line and the controls now live in the
+    # tab toolbar below so no empty strip is left above the board.
 
     # ── Operator sign-in gate (DIT-209) ──
     # The PC runs under one shared TUM account, so the app has to ask who is
@@ -1348,11 +1326,27 @@ def index():
     with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
             with ui.row().classes('w-full items-center gap-2 flex-nowrap'):
+                # Who is working: the audit trail starts here, so it is always
+                # visible. It moved out of the old title band into the toolbar;
+                # a long name truncates instead of pushing the controls off.
+                with ui.row().classes('items-center gap-1 px-2 py-1 rounded min-w-0 '
+                                      'bg-grey-2 tga-operator-chip'):
+                    ui.icon('badge').classes('text-primary text-base')
+                    ui.label(str(backend.current_operator() or '')).classes(
+                        'text-sm font-bold tga-title tga-operator-name '
+                        'truncate max-w-[18rem]')
                 with ui.tabs().classes('flex-1 min-w-0 overflow-x-auto flex-nowrap') as tabs:
                     tab_board = ui.tab(_('tab_board'), icon='view_kanban')
                     tab_list = ui.tab(_('tab_list'), icon='view_list')
                     tab_settings = ui.tab(_('tab_settings'), icon='settings')
                     tab_log = ui.tab(_('tab_log'), icon='terminal')
+                # Update + sync indicators used to sit in the title band; keep
+                # them in the toolbar so the banner and spinner still appear.
+                refs['update_box'] = ui.row().classes('items-center gap-2')
+                refs['sync_box'] = ui.row().classes('items-center gap-2')
+                refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
+                    .props('icon=chevron_right flat round dense') \
+                    .tooltip('Detail-Panel ein/aus')
                 refs['btn_refresh'], refs['refresh_tip'] = \
                     ui_board.build_refresh_button(
                         lambda: do_refresh(manual=True), len(backend.uploads))

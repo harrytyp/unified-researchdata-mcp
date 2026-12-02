@@ -159,7 +159,28 @@ def main():
         print('== Board ==')
         check('vier Statusspalten', page.locator('.tga-col').count() == 4)
         check('Karten sichtbar', page.locator('.tga-card').count() >= 3)
-        check('Kopfzeile mit App-Name', 'TGA Operator' in body)
+
+        print('== Title bar ==')
+        # DIT-296: the window title already names the app, so the blue band
+        # with the program name is gone. Only the band goes: the toolbar and
+        # its controls stay, and the board must start near the top (no empty
+        # strip left behind where the band was).
+        check('kein sichtbarer Programmtitel "TGA Operator"',
+              'TGA Operator' not in body)
+        check('Refresh-Knopf weiter vorhanden',
+              page.locator('button.tga-refresh-btn').count() == 1,
+              page.locator('button.tga-refresh-btn').count())
+        check('Ordner-Knopf weiter vorhanden',
+              page.locator('button.tga-open-folder-btn').count() == 1,
+              page.locator('button.tga-open-folder-btn').count())
+        check('Sign-out-Knopf weiter vorhanden',
+              page.locator('button.tga-signout-btn').count() == 1,
+              page.locator('button.tga-signout-btn').count())
+        first_col = page.locator('.tga-col').first
+        col_box = first_col.bounding_box() if page.locator('.tga-col').count() else None
+        check('erste Spalte beginnt oben (kein leerer Streifen)',
+              bool(col_box) and col_box['y'] < 200,
+              f"y={col_box['y'] if col_box else None}")
 
         print('== Suche ==')
         search = page.locator('input[placeholder*="Search measured"]')

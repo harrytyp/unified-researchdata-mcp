@@ -59,8 +59,9 @@ async def test_full_app_flow(user: User):
     await user.should_see('Martin Schramm')
     print('0. OPERATOR GATE OK (NOMAD sign-in, no PIN)')
 
-    # 1. Header + tabs render
-    await user.should_see('TGA Operator')
+    # 1. Tabs render, but the old blue title band with the program name is gone
+    #    (DIT-296) - the window title already names the app.
+    await user.should_not_see('TGA Operator')
     await user.should_see('Board')
     await user.should_see('List')
     await user.should_see('Settings')
