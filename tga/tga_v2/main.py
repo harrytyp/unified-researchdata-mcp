@@ -29,7 +29,7 @@ if '--relaunch' in sys.argv:
 from nicegui import ui, run
 
 from backend import (Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS,
-                     STATUSES, i18n, save_config, external_slot_range, external_slots,
+                     STATUSES, i18n, save_config, internal_slot_range, internal_slots,
                      load_config)
 from nomad_client import NomadClient, NomadApiError
 import ui_board
@@ -114,16 +114,16 @@ STRINGS = {
                    'de': 'Batch geschrieben: {name} ({n} Ablaeufe)'},
     'assign_slots': {'en': '◫ Assign slots', 'de': '◫ Slots zuweisen'},
     # The button numbers every waiting sample; the order is the registration
-    # date, and the first five slots are the external ones.
+    # date, and numbering starts after the first slots reserved for internal use.
     'slots_assigned': {'en': 'slots assigned (registration order)',
                        'de': 'Slots zugewiesen (nach Eingang)'},
-    'slots_external_hint': {'en': 'The low slots are kept for external analyses',
-                            'de': 'Die niedrigen Plaetze sind fuer externe Analysen reserviert'},
-    'external_slots': {'en': 'Reserved for external analyses', 'de': 'Fuer externe Analysen reserviert'},
-    'external_slots_hint': {'en': 'How many of the low slots the lab keeps free for '
-                                  'external measurements. The board labels them.',
-                            'de': 'Wie viele der niedrigen Plaetze die Gruppe fuer externe '
-                                  'Messungen freihaelt. Das Board kennzeichnet sie.'},
+    'slots_external_hint': {'en': 'The first slots are reserved for internal use',
+                            'de': 'Die ersten Plaetze sind fuer die interne Nutzung reserviert'},
+    'external_slots': {'en': 'Reserved for internal use', 'de': 'Fuer die interne Nutzung reserviert'},
+    'external_slots_hint': {'en': 'How many of the first slots the lab keeps free for '
+                                  'internal measurements. Pan numbering starts after them.',
+                            'de': 'Wie viele der ersten Plaetze die Gruppe fuer interne '
+                                  'Messungen freihaelt. Die Pan-Nummerierung beginnt danach.'},
     'up_tri': {'en': '⬆ Upload .tri', 'de': '⬆ .tri hochladen'},
     'no_tga': {'en': 'No TGA uploads yet — click Sync.', 'de': 'Noch keine TGA-Uploads — Sync klicken.'},
     'filter_ph': {'en': 'Filter (Sample, Procedure, Author)…', 'de': 'Filter (Sample, Procedure, Author)…'},
@@ -548,7 +548,7 @@ async def action_assign_slots():
     With a selection that selection; without one, every sample that is waiting
     for a measurement - one button for the whole lab. The lowest free slot goes
     to the request that arrived first, because the crucible positions are
-    counted in that order (slots 01-05 are the ones kept for external analyses).
+    counted in that order (the first slots are reserved for internal use).
     """
     set_actions_enabled(False)
     try:
@@ -881,11 +881,13 @@ def build_settings():
                     ui.label(_('pan_positions_hint')).classes('text-xs text-grey-6 tga-sub')
                 pan_in.on_value_change(lambda e: set_num_pans(e.value))
                 with ui.row().classes('items-center gap-3 w-full'):
-                    ext_in = ui.number(_('external_slots'),
-                                       value=external_slots(backend.config),
-                                       min=0, max=50, precision=0, step=1).classes('w-40')
+                    internal_in = ui.number(_('external_slots'),
+                                            value=internal_slots(backend.config),
+                                            min=0, max=50, precision=0, step=1).classes('w-40')
                     ui.label(_('external_slots_hint')).classes('text-xs text-grey-6 tga-sub')
-                ext_in.on_value_change(lambda e: save_setting(
+                # The visible concept is "internal"; the config key keeps its
+                # old name so an installed app's value is still read.
+                internal_in.on_value_change(lambda e: save_setting(
                     'external_slots', int(e.value or 0)))
                 gas_in = ui.select(['N2', 'Air'], value=cfg.get('gas_default', 'N2'),
                                    label=_('default_gas')).classes('w-40')

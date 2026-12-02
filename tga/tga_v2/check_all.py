@@ -290,7 +290,7 @@ def main():
             sb = page.inner_text('body')
             for label in ('Pan positions', 'Sample flow', 'Balance flow',
                           'Measured entries shown', 'Poll interval',
-                          'Reserved for external analyses'):
+                          'Reserved for internal use'):
                 check(f'Setting "{label}" sichtbar', label.lower() in sb.lower())
             check('Settings haben einen Speichern-Knopf',
                   page.locator('button:has-text("Save"), button:has-text("SAVE")').count() >= 1)
