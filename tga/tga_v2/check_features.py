@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-BASE = Path('C:/Users/go75bel/urm-work/unified-researchdata-mcp/tga/tga_v2')
+BASE = Path(__file__).resolve().parent
 main = (BASE / 'main.py').read_text(encoding='utf-8')
 board = (BASE / 'ui_board.py').read_text(encoding='utf-8')
 detail = (BASE / 'ui_detail.py').read_text(encoding='utf-8')
@@ -98,6 +98,22 @@ used = set(re.findall(r"_\(['\"]([a-z_0-9]+)['\"]\)", main + board + detail))
 defined = set(re.findall(r"^\s{4}'([a-z_0-9]+)':\s*\{'en'", main, re.MULTILINE))
 missing = sorted(used - defined)
 check('kein fehlender UI-String', not missing, ', '.join(missing[:12]))
+
+
+def entry_text(key):
+    """Der STRINGS-Block eines Keys (bis zum naechsten Key)."""
+    m = re.search(r"^\s{4}'" + re.escape(key) + r"':\s*\{", main, re.MULTILINE)
+    if not m:
+        return ''
+    rest = main[m.end():]
+    nxt = re.search(r"^\s{4}'[a-z_0-9]+':", rest, re.MULTILINE)
+    return main[m.start():m.end() + (nxt.start() if nxt else len(rest))]
+
+
+# A key with only 'en' silently shows English after switching to German, so
+# both languages have to be present for every key the UI uses.
+no_de = sorted(k for k in used if "'de'" not in entry_text(k))
+check('jeder UI-String hat en und de', not no_de, ', '.join(no_de[:12]))
 
 print()
 if fails:

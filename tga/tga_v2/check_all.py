@@ -295,6 +295,35 @@ def main():
             check('Settings haben einen Speichern-Knopf',
                   page.locator('button:has-text("Save"), button:has-text("SAVE")').count() >= 1)
 
+        print('== Manual refresh ==')
+        # Der Knopf sitzt in der Tab-Leiste, nicht im Header: der Operator soll
+        # den Sync direkt neben BOARD/LIST/SETTINGS/LOG sehen.
+        refresh_btn = page.locator('button.tga-refresh-btn')
+        check('Refresh-Knopf in der Tab-Leiste', refresh_btn.count() == 1,
+              refresh_btn.count())
+        if refresh_btn.count():
+            label = refresh_btn.first.inner_text().strip()
+            tip = page.evaluate("""() => {
+                const b = document.querySelector('button.tga-refresh-btn');
+                if (!b) return '';
+                const t = b.querySelector('.q-tooltip');
+                return t ? t.innerText.trim() : '';
+            }""")
+            check('Knopf traegt die Upload-Anzahl',
+                  bool(re.search(r'\d+', label)) or bool(re.search(r'\d+', tip)),
+                  f'label={label!r} tooltip={tip!r}')
+
+            refresh_btn.first.click()
+            got = wait_until(
+                page,
+                "() => [...document.querySelectorAll('.q-notification')]"
+                ".some(e => /\\d+/.test(e.innerText) && "
+                "/upload|geladen|fetched/i.test(e.innerText))",
+                20000)
+            toast = page.evaluate("""() => [...document.querySelectorAll('.q-notification')]
+                .map(e => e.innerText.trim())""")
+            check('Klick zeigt die Refresh-Meldung mit Anzahl', got, toast[-2:])
+
         print('== Pan-Download (.tseq) ==')
         board = page.locator('.q-tab:has-text("BOARD")')
         if board.count():
