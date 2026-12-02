@@ -40,7 +40,9 @@ DEFAULT_CONFIG = {
     'auto_mark_measured': True,
     'slot_assignments': {},        # upload_id -> {'slot': '03', 'ts': iso}
     'num_pans': 30,                # Pan-Positionen auf dem Board (Settings -> Instrument)
-    'external_slots': 5,           # low slots the lab keeps for external analyses
+    # Legacy key name kept for installed configs: the FIRST slots are reserved
+    # for the lab's INTERNAL use; pan numbering starts after them.
+    'external_slots': 5,
     'measured_last_n': 25,         # wie viele gemessene Einträge die Measured-Spalte zeigt
     # Instrumenten-Defaults (Settings -> Instrument). Sie gelten für einen neuen
     # Sample-Auftrag; ein Pro-Sample-Override liegt in 'sample_gas'.
@@ -200,7 +202,8 @@ def patch_tprc_slot_guid(data, slot_label):
 # with 40. It lives in the config (Settings -> pan positions) so nothing has to
 # be edited here. The value below is only the fallback for a fresh install.
 
-EXTERNAL_SLOTS = 5          # fallback only; the lab sets this in Settings
+INTERNAL_SLOTS = 5          # fallback only; the lab sets this in Settings
+EXTERNAL_SLOTS = INTERNAL_SLOTS   # legacy alias, config key is still 'external_slots'
 
 
 def num_pans(cfg=None) -> int:
@@ -213,27 +216,38 @@ def num_pans(cfg=None) -> int:
     return value if value > 0 else 30
 
 
-def external_slots(cfg=None) -> int:
-    """How many of the low slots the lab keeps for external analyses.
+def internal_slots(cfg=None) -> int:
+    """How many of the first slots the lab reserves for INTERNAL analyses.
 
-    The board labels these and the reservation message says "01-0N", so the
-    number has to come from the config instead of being written into a sentence:
-    a lab with three reserved positions must not read "01-05".
+    The config key is still 'external_slots' because an installed app already
+    carries it; the meaning is the opposite of the old label: these positions
+    are kept for the lab's own measurements, and automatic pan numbering starts
+    after them.
     """
     cfg = cfg if cfg is not None else {}
     try:
         value = int(cfg.get('external_slots'))
     except (TypeError, ValueError):
-        value = EXTERNAL_SLOTS
+        value = INTERNAL_SLOTS
     return max(0, value)
 
 
-def external_slot_range(cfg=None) -> str:
-    """'01-05' for the reserved block, or '' when nothing is reserved."""
-    n = external_slots(cfg)
+def internal_slot_range(cfg=None) -> str:
+    """'01-05' for the reserved internal block, or '' when nothing is reserved."""
+    n = internal_slots(cfg)
     if n <= 0:
         return ''
     return '01' if n == 1 else f'01-{n:02d}'
+
+
+def external_slots(cfg=None) -> int:
+    """Legacy alias for internal_slots (existing callers/tests)."""
+    return internal_slots(cfg)
+
+
+def external_slot_range(cfg=None) -> str:
+    """Legacy alias for internal_slot_range (existing callers/tests)."""
+    return internal_slot_range(cfg)
 
 
 # ─── Durable work queue ───────────────────────────────────────
@@ -830,6 +844,15 @@ class Backend:
         that keeps the slot looking occupied.
         """
         slot = str(slot).zfill(2) if str(slot).isdigit() else str(slot)
+        # A manual placement INSIDE the reserved block is allowed, but the UI
+        # gets a flag so it can tell the operator that this position is kept
+        # for the lab's own measurements.
+        reserved = False
+        try:
+            n = int(str(slot).strip())
+            reserved = 0 < n <= internal_slots(self.config)
+        except (TypeError, ValueError):
+            pass
         owner = self.slot_owner(slot)
         if owner and owner != uid and not force:
             return {'ok': False, 'reason': 'taken', 'owner': owner,
@@ -851,7 +874,7 @@ class Backend:
         # Without this the folder keeps "<sample>.tprc" AND "<slot>_<sample>.tprc"
         # for the same sample, and TRIOS shows the method twice.
         self._rename_tprc_for_slot(uid, slot)
-        return {'ok': True}
+        return {'ok': True, 'reserved': reserved}
 
     def _rename_tprc_for_slot(self, uid, slot):
         """Rename the downloaded .tprc to `<slot>_<sample>.tprc` in place.
@@ -1481,11 +1504,13 @@ class Backend:
         return out
 
     def next_free_slot(self, qid=None):
-        """Lowest free slot label, else None.
+        """Lowest free slot label after the reserved internal block, else None.
 
-        Slots held by other PENDING 'assign_slot' entries count as taken too -
-        otherwise two queued assignments that wait for the same tick would both
-        be written as ..._01.tprc (WP-ROBUST).
+        The first `internal_slots` positions are kept for the lab's own
+        measurements, so automatic numbering starts at X+1 (with X=5 the first
+        sample lands on 06). Slots held by other PENDING 'assign_slot' entries
+        count as taken too - otherwise two queued assignments that wait for the
+        same tick would both be written as ..._06.tprc (WP-ROBUST).
         """
         used = self.used_slots()
         for other in queue_entries(self.config):
@@ -1494,7 +1519,7 @@ class Backend:
                     and other.get('state', 'pending') == 'pending'):
                 used.add(str(other['slot']))
         pans = num_pans(self.config)
-        for n in range(1, pans + 1):
+        for n in range(internal_slots(self.config) + 1, pans + 1):
             if f'{n:02d}' not in used:
                 return f'{n:02d}'
         return None

@@ -31,7 +31,7 @@ def has(text, needle):
 print('== 1. Einstellungen: alles aus den Anfragen exposed ==')
 SETTINGS = [
     ('Anzahl der Tiegelplaetze', 'num_pans'),
-    ('Tiegelplaetze extern reserviert', 'external_slots'),
+    ('Tiegelplaetze intern reserviert', 'external_slots'),
     ('Gas Voreinstellung', 'gas_default'),
     ('Sample-Fluss', 'sample_flow'),
     ('Balance-Fluss', 'balance_flow'),

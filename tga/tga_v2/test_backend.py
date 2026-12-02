@@ -90,22 +90,23 @@ print('4. Slot-Zuweisung + display_status=assigned OK')
 
 # 5. save_slot_files (lädt .tprc als {Slot}_{Sample}.tprc - Slot VORNE)
 # Slots werden JETZT intern vergeben (atomar mit der Dateiarbeit — kein
-# Race mit dem Watcher). Erster freier Slot: 01.
+# Race mit dem Watcher). Erster freier Slot nach dem intern reservierten
+# Block (01-05) ist 06.
 import_dir = Path(_tmp) / 'TRIOS' / 'Methods'
 ok, failed = b.save_slot_files([{'upload_id': 'AAA111', 'sample': 'Probe A'}], import_dir)
-assert ok and (import_dir / '01_Probe A.tprc').exists(), f'ok={ok} failed={failed}'
-assert b.slot_for('AAA111') == '01', f'Slot muss intern vergeben sein, ist {b.slot_for("AAA111")}'
-print(f'5. Slot-Dateien OK: {(import_dir / "01_Probe A.tprc").name} (Slot intern vergeben)')
+assert ok and (import_dir / '06_Probe A.tprc').exists(), f'ok={ok} failed={failed}'
+assert b.slot_for('AAA111') == '06', f'Slot muss intern vergeben sein, ist {b.slot_for("AAA111")}'
+print(f'5. Slot-Dateien OK: {(import_dir / "06_Probe A.tprc").name} (Slot intern vergeben)')
 
 # 5a. Probe OHNE .tprc darf keinen Slot verbrennen (Bug-Fix: Slots 3-4 statt 1-2)
-# CCC333 hat im FakeClient keinen .tprc-Raw-File -> muss fehlschlagen UND Slot 02
+# CCC333 hat im FakeClient keinen .tprc-Raw-File -> muss fehlschlagen UND Slot 07
 # muss für die nächste erfolgreiche Probe frei bleiben.
 ok2, failed2 = b.save_slot_files([{'upload_id': 'CCC333', 'sample': 'Probe C'},
                                   {'upload_id': 'BBB222', 'sample': 'Probe B'}], import_dir)
 assert len(ok2) == 1 and len(failed2) == 1, f'ok={ok2} failed={failed2}'
-assert b.slot_for('BBB222') == '02', f'Probe B muss Slot 02 bekommen (01 nicht verbrannt), ist {b.slot_for("BBB222")}'
+assert b.slot_for('BBB222') == '07', f'Probe B muss Slot 07 bekommen (06 nicht verbrannt), ist {b.slot_for("BBB222")}'
 assert b.slot_for('CCC333') is None, 'Probe C (ohne tprc) darf keinen Slot haben'
-print('5a. Probe ohne .tprc: kein Slot-Verbrauch OK (B -> 02, C -> keiner)')
+print('5a. Probe ohne .tprc: kein Slot-Verbrauch OK (B -> 07, C -> keiner)')
 
 # 5b. Slot wird bei Statuswechsel auf measured gelöscht (Bug-Fix)
 b.assign_slot('BBB222', '05')
@@ -119,13 +120,13 @@ print('5b. Slot-Löschung bei measured OK')
 # fertig, EXE startet danach), werden beim ersten Tick hochgeladen.
 exp = Path(_tmp) / 'TRIOS' / 'Data'
 exp.mkdir(parents=True, exist_ok=True)
-# '01_Probe A.tri' liegt schon (wie wenn TRIOS vor der EXE fertig war)
-(exp / '01_Probe A.tri').write_bytes(b'fake tri')
-# file_owner wurde beim save_slot_files gesetzt (03_Probe A.tprc -> AAA111)
+# '06_Probe A.tri' liegt schon (wie wenn TRIOS vor der EXE fertig war)
+(exp / '06_Probe A.tri').write_bytes(b'fake tri')
+# file_owner wurde beim save_slot_files gesetzt (06_Probe A.tprc -> AAA111)
 b.config['auto_upload'] = True
 b.watcher_tick()  # erster Tick: MUSS die vorhandene .tri hochladen (kein Skip)
-# '01_Probe A.tri' -> stem 'Probe A_01' -> file_owner['03_Probe A.tprc'] = AAA111
-assert b.config.get('uploaded_results', {}).get('01_Probe A.tri'),     'Datei die vor Start da war muss hochgeladen + geloggt werden'
+# '06_Probe A.tri' -> stem 'Probe A_06' -> file_owner['06_Probe A.tprc'] = AAA111
+assert b.config.get('uploaded_results', {}).get('06_Probe A.tri'),     'Datei die vor Start da war muss hochgeladen + geloggt werden'
 print('6. Restart-sicher: vorhandene .tri beim 1. Tick hochgeladen OK')
 # zweiter Tick: kein Doppel-Upload (im Log)
 n_before = len(b.config.get('uploaded_results', {}))
@@ -158,12 +159,12 @@ en_json = {
         ]
     }}
 }
-# file_owner: nach save_slot_files hat '01_Probe A.tprc' -> AAA111 (aus Test 5)
-json_fname = 'Probe A_01.json'
+# file_owner: nach save_slot_files hat '06_Probe A.tprc' -> AAA111 (aus Test 5)
+json_fname = 'Probe A_06.json'
 (exp_json / json_fname).write_text(_json.dumps(en_json), encoding='utf-8')
 # Watcher: .json ist NEU (vorher nur .tri/.xlsx gesehen)
 b.watcher_tick()   # Runde nach dem .tri aus Test 6 — .json ist jetzt neu
-# Mapping: 'Probe A_01.json' -> stem 'Probe A_01' -> file_owner['01_Probe A.tprc'] = AAA111
+# Mapping: 'Probe A_06.json' -> stem 'Probe A_06' -> file_owner['06_Probe A.tprc'] = AAA111
 uid_mapped = b._map_result_to_upload(json_fname, exp_json)
 assert uid_mapped == 'AAA111', f"JSON-Mapping: erwartet AAA111, habe {uid_mapped}"
 # Versionierter Name enthält StartTime
@@ -185,7 +186,7 @@ class CountingClient(FakeClient):
         return True
 cc = CountingClient()
 b2 = Backend(client=cc)
-b2.file_owner = dict(b.file_owner)  # '01_Probe A.tprc' -> AAA111 (aus Test 5)
+b2.file_owner = dict(b.file_owner)  # '06_Probe A.tprc' -> AAA111 (aus Test 5)
 # uploads: nur die Zeile mit sample 'Probe A' (AAA111) — für Sample-Name-Mapping
 b2.uploads = [r for r in b.uploads if r['upload_id'] == 'AAA111']
 # 'Probe C_99.json' hat KEINEN Stem-Treffer (kein 'Probe C_99.tprc' owner),
@@ -298,8 +299,8 @@ print('E2E-RACE: upload_result → wait_until_idle + async trigger_process OK')
 b.config['slot_assignments'] = {}
 ok3, failed3 = b.save_slot_files([{'upload_id': 'BBB222', 'sample': 'Probe B'},
                                   {'upload_id': 'AAA111', 'sample': 'Probe A'}], import_dir)
-assert b.slot_for('AAA111') == '01', f'Probe A (01.08.) muss Slot 01 bekommen, hat {b.slot_for("AAA111")}'
-assert b.slot_for('BBB222') == '02', f'Probe B (02.08.) muss Slot 02 bekommen, hat {b.slot_for("BBB222")}'
+assert b.slot_for('AAA111') == '06', f'Probe A (01.08.) muss Slot 06 bekommen, hat {b.slot_for("AAA111")}'
+assert b.slot_for('BBB222') == '07', f'Probe B (02.08.) muss Slot 07 bekommen, hat {b.slot_for("BBB222")}'
 assert not failed3, failed3
 from backend import by_registration, EXTERNAL_SLOTS
 rows_sorted = by_registration([
@@ -308,8 +309,8 @@ rows_sorted = by_registration([
     {'upload_id': 'B', 'upload_create_time': '2026-08-02T10:00:00'},
 ])
 assert [r['upload_id'] for r in rows_sorted] == ['A', 'B', 'C'], rows_sorted
-assert EXTERNAL_SLOTS == 5, f'fuenf Slots fuer externe Analysen, nicht {EXTERNAL_SLOTS}'
-print('Slots: Reihenfolge nach Eingangsdatum ok, externe Slots =', EXTERNAL_SLOTS)
+assert EXTERNAL_SLOTS == 5, f'fuenf intern reservierte Slots, nicht {EXTERNAL_SLOTS}'
+print('Slots: Reihenfolge nach Eingangsdatum ok, intern reserviert =', EXTERNAL_SLOTS)
 
 # ── 8. Bediener-Identitaet: NOMAD-Konto statt PIN (check_identity.py) ──
 # Der PIN-Roster ist entfernt. Hier nur die Kopplung, die die App braucht:
@@ -350,3 +351,53 @@ if B.CONFIG_FILE.exists():
 
 
 print('\nALLE ISSUE-FIX-TESTS BESTANDEN')
+
+
+# ── DIT-283: erste Slots sind fuer die INTERNE Nutzung reserviert ──────────
+def test_dit283_internal_slots(tmp_path, monkeypatch):
+    """Automatic numbering starts after the reserved block; manual entry warns.
+
+    num_pans=30, external_slots=5 (legacy key): next_free_slot must start at
+    06, six samples fill 06..11, and a manual assignment into 01..05 is still
+    possible but flagged so the UI can show a warning.
+    """
+    import copy
+    import backend as B
+
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+    b = B.Backend(client=None)
+    b.config = copy.deepcopy(B.DEFAULT_CONFIG)
+    b.config.update({'num_pans': 30, 'external_slots': 5,
+                     'slot_assignments': {}, 'sample_status': {},
+                     'work_queue': []})
+
+    # New concept names exist; legacy aliases stay thin.
+    assert B.internal_slots(b.config) == 5
+    assert B.internal_slot_range(b.config) == '01-05'
+    assert B.external_slots(b.config) == B.internal_slots(b.config)
+    assert B.external_slot_range(b.config) == B.internal_slot_range(b.config)
+
+    # 1. Automatic numbering starts AFTER the reserved block.
+    assert b.next_free_slot() == '06'
+
+    # 2. Six samples fill 06..11.
+    slots = []
+    for i in range(6):
+        uid = f'DIT{i}'
+        slot = b.next_free_slot()
+        assert slot is not None
+        slots.append(slot)
+        assert b.assign_slot(uid, slot)['ok']
+    assert slots == ['06', '07', '08', '09', '10', '11']
+    assert [b.slot_for(f'DIT{i}') for i in range(6)] == slots
+
+    # 3. next_free_slot never hands out the reserved 01..05 block.
+    reserved_block = {f'{n:02d}' for n in range(1, 6)}
+    assert b.next_free_slot() not in reserved_block
+    assert b.next_free_slot() == '12'
+
+    # 4. A deliberate manual assignment into the block is allowed and flagged.
+    result = b.assign_slot('DIT-MANUAL', '03')
+    assert result == {'ok': True, 'reserved': True}
+    assert b.slot_for('DIT-MANUAL') == '03'
+    assert b.next_free_slot() == '12'      # still skipped for automatic use
