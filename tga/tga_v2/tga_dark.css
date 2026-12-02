@@ -78,6 +78,13 @@ body.body--dark .q-field__label {
     color: #9ca3af !important;
 }
 
+/* DIT-296: the blue title band is gone. The operator chip moved into the tab
+ * toolbar, so it gets its own dark surface instead of the old white-on-blue
+ * header styling (and the name uses .tga-title for readable light/dark text). */
+body.body--dark .tga-operator-chip {
+    background-color: #252525 !important;
+}
+
 /* Board: NO horizontal scrolling inside the status columns — vertical
  * scroll only. Cards wrap (break-words) instead of overflowing; if content
  * is still wider (long unbreakable names etc.), clip it rather than showing
