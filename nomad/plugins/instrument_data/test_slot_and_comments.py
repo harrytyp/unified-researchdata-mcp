@@ -4,9 +4,10 @@ Plain python (no pytest needed), run directly:
     python nomad/plugins/instrument_data/test_slot_and_comments.py
 
 What it proves:
-1. with_slot() prefixes the pan number, is idempotent, keeps non-numeric labels.
-2. build_tprc() writes the title into the empty base template and reports it
-   back through parse_tprc(); with a slot the title starts with "NN - ".
+1. with_slot() names the method after the sample with "Pan <n> - " in front,
+   falls back to the procedure, is idempotent and keeps non-numeric labels.
+2. build_tprc() puts that name in the .tri path; the title field at payload+16
+   stays empty (writing there shifts the GUID and TRIOS rejects the file).
 3. A real TRIOS export used as the base keeps the same byte length (in-place
    overwrite) and exposes the new title.
 4. The schema module defines the two operator-comment quantities as optional
@@ -24,7 +25,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]          # .../nomad/plugins/instrument_data -> repo root
 sys.path.insert(0, str(HERE.parent))   # nomad/plugins, where tprc_builder lives
 
-from tprc_builder import build_tprc, parse_tprc, with_slot  # noqa: E402
+from tprc_builder import (build_tprc, parse_tprc, with_slot,  # noqa: E402
+                          _payload_start)
 
 fails = []
 
@@ -40,25 +42,38 @@ tmp.mkdir(exist_ok=True)
 segs = [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]
 
 print('== 1. with_slot ==')
-check('prefix added', with_slot('Ramp 600', 3) == '03 - Ramp 600', with_slot('Ramp 600', 3))
-check('idempotent', with_slot('03 - Ramp 600', 3) == '03 - Ramp 600')
-check('no slot -> unchanged', with_slot('Ramp 600', None) == 'Ramp 600')
-check('non-numeric label kept', with_slot('Ramp 600', 'A1') == 'A1 - Ramp 600')
-check('empty title -> number only', with_slot('', 7) == '07')
+check('sample + pan -> "Pan N - sample"',
+      with_slot('Ramp 600', '01', sample_name='Probe 1') == 'Pan 1 - Probe 1',
+      with_slot('Ramp 600', '01', sample_name='Probe 1'))
+check('pan without sample falls back to procedure',
+      with_slot('Ramp 600', 3) == 'Pan 3 - Ramp 600', with_slot('Ramp 600', 3))
+check('idempotent', with_slot('Pan 3 - Ramp 600', 3) == 'Pan 3 - Ramp 600')
+check('no slot -> plain procedure name',
+      with_slot('Ramp 600', None, sample_name='Probe 1') == 'Ramp 600')
+check('non-numeric label kept', with_slot('Ramp 600', 'A1') == 'Pan A1 - Ramp 600')
+check('empty title -> pan only', with_slot('', 7) == 'Pan 7')
 
 print('== 2. empty base template ==')
 out = tmp / 'plain.tprc'
 out.write_bytes(build_tprc({'sample_name': 'Probe A', 'procedure_name': 'Ramp 600'}, segs))
+raw = out.read_bytes()
+ps = _payload_start(raw)
 r = parse_tprc(str(out))
-check('title without slot', r['procedure_name'] == 'Ramp 600', r['procedure_name'])
+check('title field stays empty', raw[ps + 16:ps + 20] == bytes(4),
+      raw[ps + 16:ps + 20].hex())
+check('no slot: path carries the plain procedure', b'Ramp 600.tri' in raw)
 check('sample kept', r['sample_name'] == 'Probe A', r['sample_name'])
 check('one segment', len(r['segments']) == 1, r['segments'])
 
 out2 = tmp / 'slotted.tprc'
 out2.write_bytes(build_tprc({'sample_name': 'Probe A', 'procedure_name': 'Ramp 600',
                              'slot': '3'}, segs))
+raw2 = out2.read_bytes()
+ps2 = _payload_start(raw2)
 r2 = parse_tprc(str(out2))
-check('title carries the pan', r2['procedure_name'] == '03 - Ramp 600', r2['procedure_name'])
+check('path carries "Pan 3 - Probe A"', b'Pan 3 - Probe A.tri' in raw2)
+check('title field stays empty with a pan', raw2[ps2 + 16:ps2 + 20] == bytes(4),
+      raw2[ps2 + 16:ps2 + 20].hex())
 check('segments intact', len(r2['segments']) == 1 and r2['segments'][0]['value1'] == 600.0,
       r2['segments'])
 
@@ -71,13 +86,16 @@ if real.exists():
     out3.write_bytes(build_tprc({'sample_name': 'Probe A', 'procedure_name': 'Ramp 600',
                                  'slot': 3}, segs, template_path=real))
     r3 = parse_tprc(str(out3))
-    # The same build without a slot is the reference: the title overwrite must
-    # not add a single byte to it (the segment blocks grow the file in both).
+    # The same name supplied as the plain procedure is the reference: the title
+    # overwrite must not add a single byte to it (the segment blocks grow the
+    # file in both) - so the title is written in place, not inserted.
     out4 = tmp / 'realbase_noslot.tprc'
-    out4.write_bytes(build_tprc({'sample_name': 'Probe A', 'procedure_name': 'Ramp 600'},
+    out4.write_bytes(build_tprc({'sample_name': 'Probe A',
+                                 'procedure_name': 'Pan 3 - Probe A'},
                                 segs, template_path=real))
     check('original title readable', bool(before), before)
-    check('overwritten in place', r3['procedure_name'] == '03 - Ramp 600', r3['procedure_name'])
+    check('overwritten in place', r3['procedure_name'] == 'Pan 3 - Probe A',
+          r3['procedure_name'])
     check('no shift for a title that fits', out3.stat().st_size == out4.stat().st_size,
           (out3.stat().st_size, out4.stat().st_size))
 else:

@@ -187,26 +187,39 @@ def _make_sgmt_block(seg_type: int, block_id: int, value1: float,
     return bytes(blk)
 
 
-def with_slot(procedure_name: str, slot) -> str:
-    """Prepend the pan (slot) number to the procedure title.
+def with_slot(procedure_name: str, slot, sample_name: Optional[str] = None) -> str:
+    """Name the method after the SAMPLE, with the pan number in front (DIT-291).
 
-    The operator works on a pan with a number written on it; the title is what
-    TRIOS shows in its procedure list, so the number has to be in front of it:
-    slot 3 + "Ramp 600" -> "03 - Ramp 600". Idempotent: a title that already
-    carries the "NN - " prefix is returned unchanged, so a re-processed entry
-    cannot stack prefixes.
+    TRIOS lists this name, and the operator has to recognise which sample is in
+    which pan - the procedure ("Ramp 600") says nothing about that. So:
+
+        slot 1  + sample "Probe 1"   -> "Pan 1 - Probe 1"
+        slot 12 + sample "Kollidon"  -> "Pan 12 - Kollidon"
+        slot 1  + no sample          -> "Pan 1 - Ramp 600"   (procedure fallback)
+        no slot                      -> "Ramp 600"           (plain, no prefix)
+
+    The pan number is written without a leading zero (1, not 01). Without a pan
+    the existing plain name is kept: there is no pan to put in front, and the
+    caller has always used the procedure in that case. ``procedure_name`` stays
+    the first argument so existing callers keep working; the sample name is an
+    added optional argument, never a repurposed procedure name.
+
+    Idempotent: a name that already starts with the same "Pan N - " prefix is
+    returned unchanged, so a re-processed entry cannot stack prefixes.
     """
-    name = (procedure_name or '').strip()
+    procedure = (procedure_name or '').strip()
     if slot in (None, ''):
-        return name
+        return procedure
     label = str(slot).strip()
     if not label:
-        return name
+        return procedure
     try:
-        label = f'{int(label):02d}'
+        label = str(int(label))   # 01 -> 1, 7 -> 7; drop the leading zero
     except (TypeError, ValueError):
         pass                      # non-numeric pan label (e.g. 'A1') - keep as is
-    prefix = f'{label} - '
+    # The sample is what the operator recognises; procedure only if there is none.
+    name = (sample_name or '').strip() or procedure
+    prefix = f'Pan {label} - '
     if name.startswith(prefix):
         return name
     return prefix + name if name else prefix.rstrip(' -')
@@ -340,22 +353,24 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     data = bytearray(tmpl.read_bytes())
 
     # ── 1. Patch procedure name ──
-    # The title TRIOS shows in its method list, with the pan (slot) number in
-    # front when the entry carries one (with_slot). Older bases without the
+    # The name TRIOS shows in its method list (DIT-291): "Pan <n> - <sample>",
+    # with the SAMPLE as the part that identifies the run and the procedure only
+    # as a fallback when no sample name was given. with_slot() holds that rule;
+    # without a pan it keeps the plain procedure name. Older bases without the
     # title field keep the historic marker search so nothing regresses.
     proc_name = params.get('procedure_name', '')
+    sample_name = params.get('sample_name') or ''
     slot = params.get('slot') or params.get('pan_number')
     # Needed again at the end for the .tri path, so it lives outside the branch.
-    title = with_slot(proc_name or '', slot) if slot else (proc_name or '')
-    if proc_name or slot:
+    title = with_slot(proc_name or '', slot, sample_name=sample_name)
+    if title:
         if not _patch_procedure_name(data, title):
             for marker in [b'LBAM', b'Ramp', b'Char', b'Mass', b'Isothermal']:
                 if _patch_tlv_string(data, marker, title):
                     break
 
     # ── 2. Patch sample name (after <SAMPLENAME>) ──
-    sample_name = params.get('sample_name', 'Sample')
-    _patch_after_marker(data, b'<SAMPLENAME>', sample_name)
+    _patch_after_marker(data, b'<SAMPLENAME>', sample_name or 'Sample')
 
     # ── 3. Build one SGMT block per entered segment, in order ──
     lt = data.find(b'\x0cLengthTagged')
