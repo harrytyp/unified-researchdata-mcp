@@ -1,7 +1,7 @@
 """Kanban board: 4 status columns, cards, HTML5 drag & drop."""
 from nicegui import ui
 
-from backend import Backend, STATUSES, STATUS_LABELS, internal_slot_range
+from backend import Backend, STATUSES, STATUS_LABELS, internal_slot_range, sort_rows
 from ui_common import (STATUS_COLORS,
                        selected, toggle_select, column_header, clear_selection,
                        sample_id, _)
@@ -51,25 +51,22 @@ def build_refresh_button(on_click, count: int):
 
 # ── Reihenfolge / Spalteninhalt ───────────────────────────────
 
-def newest_first(rows):
-    """Absteigend nach upload_create_time (neueste oben).
-
-    NUR die Anzeige: die Slot-Vergabe bleibt `by_registration()` (aeltester
-    Antrag bekommt die kleinste Nummer), sonst wandern die Tiegel-Nummern.
-    """
-    return sorted(rows or [],
-                  key=lambda r: (str(r.get('upload_create_time') or ''),
-                                 str(r.get('upload_id') or '')),
-                  reverse=True)
-
-
 def column_rows(backend: Backend, status: str):
-    """Rows of one column in display order."""
+    """Rows of one column in the shared display order (backend.config)."""
     rows = [r for r in backend.uploads
             if backend.display_status(r['upload_id'], r['has_result']) == status]
-    if status == 'assigned':
-        return rows  # eigene Sortierung nach Slot, siehe build_column_body
-    return newest_first(rows)
+    return backend._sort_rows(rows)
+
+
+def set_sort_order(backend: Backend, container, value):
+    """Persist the selected date order and rebuild board + list together."""
+    if value == backend.sort_order():
+        return
+    backend.set_sort_order(value)
+    if on_redraw:
+        on_redraw()
+    else:
+        build_board(backend, container)
 
 
 def measured_limit(backend: Backend) -> int:
@@ -82,15 +79,16 @@ def measured_limit(backend: Backend) -> int:
 
 
 def measured_rows(backend: Backend):
-    """Die letzten N gemessenen Proben, neueste zuerst.
+    """Die letzten N gemessenen Proben, in der gewaehlten Datums-Reihenfolge.
 
-    Erst sortieren, dann abschneiden: die Spalte zeigt die N neuesten, nicht
-    die neuesten von N zufaellig gegriffenen Eintraegen.
+    The cut always picks the NEWEST N (the last N entries by request date), no
+    matter whether the operator displays them newest or oldest first. The cut is
+    applied after sorting, so it cannot pick N arbitrary rows.
     """
-    rows = newest_first([r for r in backend.uploads
-                         if backend.display_status(r['upload_id'], r['has_result'])
-                         == 'measured'])
-    return rows[:measured_limit(backend)]
+    rows = [r for r in backend.uploads
+            if backend.display_status(r['upload_id'], r['has_result']) == 'measured']
+    newest = sort_rows(rows, 'newest')[:measured_limit(backend)]
+    return backend._sort_rows(newest)
 
 
 def matches_filter(backend: Backend, r: dict, needle: str) -> bool:
@@ -170,12 +168,6 @@ def visible_uids(backend: Backend, status: str):
     if status == 'measured':
         return [r['upload_id'] for r in filter_measured(
             backend, measured_rows(backend), _measured_filter)]
-    if status == 'assigned':
-        rows = column_rows(backend, 'assigned')
-        queued = [r for r in rows if not backend.slot_for(r['upload_id'])]
-        slotted = [r for r in rows if backend.slot_for(r['upload_id'])]
-        slotted.sort(key=lambda r: int(backend.slot_for(r['upload_id']) or 0))
-        return [r['upload_id'] for r in queued + slotted]
     return [r['upload_id'] for r in column_rows(backend, status)]
 
 
@@ -224,6 +216,16 @@ def build_board(backend: Backend, container: ui.column):
     """Build the full board inside the given container (refreshable body)."""
     container.clear()
     with container:
+        # Board toolbar: the date order is one persisted setting that also
+        # drives the list view (DIT-287). It is intentionally not per column:
+        # moving a card must never change where it sits.
+        with ui.row().classes('items-center gap-2 px-3 pt-2 w-full'):
+            ui.label(_('sort_by_date')).classes('text-xs text-grey-6 tga-sub')
+            ui.select({'newest': _('sort_newest'), 'oldest': _('sort_oldest')},
+                      value=backend.sort_order()) \
+                .props('dense outlined options-dense') \
+                .classes('w-40 tga-sort-select') \
+                .on_value_change(lambda e: set_sort_order(backend, container, e.value))
         # flex-nowrap: all 4 status columns stay in ONE row — nicegui rows
         # default to flex-wrap, which wrapped columns into 2 lines on narrow
         # windows (2+2 layout). NO horizontal scroll: columns scale to the
@@ -375,27 +377,13 @@ def build_column_body(backend: Backend, status: str, col_body=None):
                 # handler answers with what is missing.
                 btn.props(remove='disable')
             btn.tooltip(_('download_pan_hint'))
-        # Queue first (assigned but no slot yet), then slotted cards sorted.
-        queued = [r for r in backend.uploads
-                  if backend.display_status(r['upload_id'], r['has_result']) == 'assigned'
-                  and not backend.slot_for(r['upload_id'])]
-        slotted = [r for r in backend.uploads
-                   if backend.display_status(r['upload_id'], r['has_result']) == 'assigned'
-                   and backend.slot_for(r['upload_id'])]
-        slotted.sort(key=lambda r: int(backend.slot_for(r['upload_id']) or 0))
-        # The slot field re-sorts the cards, so the column always reads in pan
-        # order (01, 02, 03 ...), newest last only inside the queue.
-        queued = newest_first(queued)
-        if queued:
-            ui.label(_('queue_no_slot')).classes(
-                'text-xs text-grey-5 tga-sub px-1 w-full')
-            for r in queued:
-                make_card(backend, r, ctx)
-        for r in slotted:
+        # The pan column uses the same date order as every other column: a
+        # sample's position must not jump when it gets or loses a slot (DIT-287).
+        for r in column_rows(backend, status):
             make_card(backend, r, ctx)
         return
 
-    # Neue zuerst: der Operator will den frisch angekommenen Auftrag oben sehen.
+    # The same shared date order, including the pan column above.
     for r in column_rows(backend, status):
         make_card(backend, r, ctx)
 

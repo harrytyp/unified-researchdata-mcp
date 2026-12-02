@@ -11,8 +11,11 @@ from ui_common import STATUS_COLORS, selected, toggle_select, column_header, _
 
 on_open_detail = None
 on_selection_change = None
+on_redraw = None
 
-_sort = ('created', False)  # (field, ascending) - newest first by default
+# Active non-date column sort. Date order ('created') always comes from the
+# backend config, so the list and board cannot disagree (DIT-287).
+_sort = ('created', False)
 
 
 def build_list(backend: Backend, container: ui.column):
@@ -48,7 +51,23 @@ def build_list(backend: Backend, container: ui.column):
             ui.label(f'{len(backend.uploads)} {_("samples")}').classes(
                 'text-sm text-grey-6 tga-sub')
 
-        # Header row (clickable for sorting)
+        # Header row (clickable for sorting). Date is the shared rule: clicking
+        # it either selects the persisted order or toggles it, and rebuilds the
+        # board too, so both views always show the same order.
+        def _on_sort_click(field):
+            if field == 'created':
+                if _sort[0] == 'created':
+                    backend.set_sort_order(
+                        'oldest' if backend.sort_order() == 'newest' else 'newest')
+                set_sort('created')
+                if on_redraw:
+                    on_redraw()
+                else:
+                    render_rows(backend, body, state)
+                return
+            set_sort(field)
+            render_rows(backend, body, state)
+
         with ui.row().classes('w-full items-center gap-2 px-2 py-1 font-bold '
                               'text-xs text-grey-7 tga-title '
                               'border-b border-grey-3 tga-row'):
@@ -62,7 +81,7 @@ def build_list(backend: Backend, container: ui.column):
                                     ('tri', 'TRI', 'w-10'),
                                     ('created', 'Erstellt', 'w-20')):
                 header_label = ui.label(label).classes(f'{w} cursor-pointer truncate') \
-                    .on('click', lambda f=field: (set_sort(f), render_rows(backend, body, state)))
+                    .on('click', lambda f=field: _on_sort_click(f))
                 header_label.tooltip(_('click_sort'))
 
         # Rows container
@@ -72,14 +91,20 @@ def build_list(backend: Backend, container: ui.column):
 
 def set_sort(field):
     global _sort
-    if _sort[0] == field:
+    if field == 'created':
+        _sort = ('created', False)   # direction comes from backend.config
+    elif _sort[0] == field:
         _sort = (field, not _sort[1])
     else:
         _sort = (field, True)
 
 
-def sort_rows(rows):
+def sort_rows(rows, backend=None):
     field, asc = _sort
+    if field == 'created':
+        # ONE implementation: the backend applies upload_create_time and the
+        # operator's persisted newest/oldest choice (DIT-287).
+        return backend._sort_rows(rows) if backend is not None else list(rows)
     return sorted(rows, key=lambda r: str(r.get(field, '') or '').lower(),
                   reverse=not asc)
 
@@ -97,7 +122,7 @@ def render_rows(backend: Backend, body: ui.column, state):
             if not matches_filter(backend, r, state['filter']):
                 continue
         rows.append(r)
-    for r in sort_rows(rows):
+    for r in sort_rows(rows, backend):
         make_row(backend, r, body, state)
 
 
