@@ -489,3 +489,59 @@ assert [r['upload_id'] for r in _board.measured_rows(bo)] == list(reversed(NEWES
 print('DIT-287: Datums-Sortierung (newest/oldest, Board+Liste) + Measured-Cut OK')
 
 _B.CONFIG_FILE = _orig_cfg_file
+
+
+# ── DIT-290: batch .tseq is written into the configured TPRC folder ────────
+def test_dit290_batch_export_writes_into_configured_folder(tmp_path, monkeypatch):
+    """The batch must land in trios_import_dir, never in a download/temp folder.
+
+    The browser's save dialog starts in the Windows user profile, so the app
+    does not offer the already-written file for download at all. This test pins
+    the backend half of that promise: the returned path is inside the folder
+    from Settings and the name is deterministic (first-last pan + count).
+    """
+    import copy
+    import backend as B
+
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+
+    # The builder needs its empty TRIOS template; use the one shipped with the
+    # repo so the test does not depend on a developer's Downloads folder.
+    plugin_dir = Path(__file__).resolve().parents[2] / 'nomad' / 'plugins'
+    monkeypatch.syspath_prepend(str(plugin_dir))
+    import tprc_builder
+    template = plugin_dir / 'sample_files' / 'empty.tprc'
+    monkeypatch.setattr(tprc_builder, 'TEMPLATE_PATH', template)
+    monkeypatch.setattr(tprc_builder, 'FALLBACK_TEMPLATE', template)
+
+    folder = tmp_path / 'TRIOS' / 'Methods'
+    folder.mkdir(parents=True)
+    b = B.Backend(client=None)
+    b.config = copy.deepcopy(B.DEFAULT_CONFIG)
+    b.config.update({
+        'trios_import_dir': str(folder),
+        'slot_assignments': {'UID-A': {'slot': '06'},
+                             'UID-B': {'slot': '07'}},
+        'sample_gas': {},
+    })
+    b.uploads = [
+        {'upload_id': 'UID-A', 'sample': 'Probe A', 'procedure': '10K_min',
+         'segments': [{'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]},
+        {'upload_id': 'UID-B', 'sample': 'Probe B', 'procedure': '10K_min',
+         'segments': [{'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]},
+    ]
+
+    result = b.export_batch_tseq(['UID-A', 'UID-B'])
+    assert result['ok'], result
+    target = Path(result['file'])
+    assert target.parent.resolve() == folder.resolve(), \
+        f'batch must be written inside {folder}, got {target}'
+    assert target.name == 'Batch_06-07_2samples.tseq', target.name
+    assert target.exists(), target
+
+    # A second export of the same selection keeps the same name (no timestamp,
+    # random suffix or temp-folder hop).
+    again = b.export_batch_tseq(['UID-B', 'UID-A'])
+    assert again['ok'], again
+    assert Path(again['file']).name == target.name, again['file']
+    assert Path(again['file']).parent.resolve() == folder.resolve()

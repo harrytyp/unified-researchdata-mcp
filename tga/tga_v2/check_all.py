@@ -362,6 +362,15 @@ def main():
                 .map(e => e.innerText.trim())""")
             check('Meldung nennt die geschriebene Datei',
                   any('Batch written' in t for t in toast), toast[-2:])
+            # DIT-290: the file is written to the folder from Settings - the
+            # toast has to name that folder, not the Windows user profile. A
+            # browser download is deliberately NOT offered (its save dialog
+            # starts in the profile and cannot be pointed elsewhere portably).
+            folder_norm = os.path.normcase(os.path.abspath(OUT))
+            check('Meldung nennt den konfigurierten TPRC-Ordner',
+                  any('Batch written' in t
+                      and folder_norm in os.path.normcase(t) for t in toast),
+                  [t for t in toast if 'Batch written' in t][-1:])
 
             files = sorted(glob.glob(os.path.join(OUT, '*.tseq')))
             check('Datei liegt im TRIOS-Ordner', bool(files), files)
