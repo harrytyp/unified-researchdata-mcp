@@ -26,7 +26,22 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # DIT-298: the EXE crashed on startup inside PyInstaller's pyi_rth_pkgres
+    # runtime hook. pkg_resources imports setuptools._vendor.jaraco.text, whose
+    # module reads "Lorem ipsum.txt" at import time; that data file was not
+    # collected, so the frozen app died with FileNotFoundError before opening a
+    # window. The app never imports setuptools or pkg_resources at runtime - they
+    # only enter the graph transitively through cffi._shimmed_dist_utils (cffi's
+    # compile/verify helpers, unused here): cffi -> `import setuptools` ->
+    # setuptools.dist's TYPE_CHECKING import of pkg_resources. Excluding them
+    # stops pkg_resources entering the TOC, so pyi_rth_pkgres is no longer
+    # emitted. Do NOT re-add setuptools/pkg_resources.
+    excludes=[
+        'setuptools',
+        'pkg_resources',
+        'setuptools._vendor',
+        '_distutils_hack',
+    ],
     noarchive=False,
     optimize=0,
 )
