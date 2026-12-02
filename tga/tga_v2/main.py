@@ -98,6 +98,10 @@ STRINGS = {
     'saved': {'en': 'Settings saved', 'de': 'Einstellungen gespeichert'},
     'save_failed': {'en': 'Save failed: ', 'de': 'Speichern fehlgeschlagen: '},
     'sync': {'en': 'Syncing…', 'de': 'Sync…'},
+    # DIT-286: manual refresh in the tab toolbar. The poll timer stays as it
+    # is; this is the "sync NOW" button, and the toast reports what it fetched.
+    'refresh_now': {'en': 'Refresh now', 'de': 'Jetzt aktualisieren'},
+    'refresh_done': {'en': '{n} uploads fetched', 'de': '{n} Uploads geladen'},
     'loading_samples': {'en': 'Loading samples…', 'de': 'Lade Proben…'},
     'selected': {'en': 'selected', 'de': 'ausgewählt'},
     'dl_tprc': {'en': '⬇ Load .tprc', 'de': '⬇ .tprc laden'},
@@ -375,6 +379,20 @@ def redraw_if_not_searching():
 
 # ── Refresh (io_bound so the UI never freezes) ─────────────────
 
+def set_refresh_count(n: int) -> None:
+    """Keep the toolbar button's label/tooltip on the last upload count."""
+    btn = refs.get('btn_refresh')
+    tip = refs.get('refresh_tip')
+    try:
+        if btn is not None:
+            btn.set_text(f'{_("refresh_now")} ({n})')
+        if tip is not None:
+            tip.set_text(f'{_("refresh_now")} · {n} {_("uploads")}')
+    except Exception:
+        # The page may already be gone (a closed tab); a stale label is harmless.
+        pass
+
+
 async def do_refresh(manual: bool = True):
     try:
         if 'sync_box' in refs:
@@ -387,10 +405,11 @@ async def do_refresh(manual: bool = True):
         if rows is None:
             ui.notify('Refresh lieferte keine Daten', type='warning')
             return
+        set_refresh_count(len(rows))
         # No toast on an automatic tick: every 30 s a green box saying "3 TGA
         # Uploads" is noise on a lab screen. Manual refresh keeps it.
         if manual:
-            ui.notify(f'{len(rows)} TGA Uploads', type='positive')
+            ui.notify(_('refresh_done').format(n=len(rows)), type='positive')
         redraw_if_not_searching()
     except RuntimeError as e:
         # client deleted (page closed/reloaded) — timers must not crash
@@ -1265,11 +1284,15 @@ def index():
     # Tabs (main area left, detail panel right) — h-screen, no page scroll
     with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
-            with ui.tabs().classes('w-full overflow-x-auto flex-nowrap') as tabs:
-                tab_board = ui.tab(_('tab_board'), icon='view_kanban')
-                tab_list = ui.tab(_('tab_list'), icon='view_list')
-                tab_settings = ui.tab(_('tab_settings'), icon='settings')
-                tab_log = ui.tab(_('tab_log'), icon='terminal')
+            with ui.row().classes('w-full items-center gap-2 flex-nowrap'):
+                with ui.tabs().classes('flex-1 min-w-0 overflow-x-auto flex-nowrap') as tabs:
+                    tab_board = ui.tab(_('tab_board'), icon='view_kanban')
+                    tab_list = ui.tab(_('tab_list'), icon='view_list')
+                    tab_settings = ui.tab(_('tab_settings'), icon='settings')
+                    tab_log = ui.tab(_('tab_log'), icon='terminal')
+                refs['btn_refresh'], refs['refresh_tip'] = \
+                    ui_board.build_refresh_button(
+                        lambda: do_refresh(manual=True), len(backend.uploads))
             with ui.tab_panels(tabs, value=tab_board).classes('w-full flex-1 min-h-0'):
                 with ui.tab_panel(tab_board):
                     refs['board_container'] = ui.column().classes('w-full')

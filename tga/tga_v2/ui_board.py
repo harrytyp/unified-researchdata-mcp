@@ -30,6 +30,25 @@ _search_focus = False
 _active_column = None
 
 
+# ── Toolbar ───────────────────────────────────────────────────
+
+def build_refresh_button(on_click, count: int):
+    """Manual refresh next to the tabs (DIT-286).
+
+    The board already refreshes on the poll timer; this button lets the
+    operator sync NOW. The current upload count sits in both the label and
+    the tooltip, so a glance at the toolbar says what the board is showing.
+    Returns (button, tooltip) so main.py can keep the count current after a
+    refresh without rebuilding the tabs.
+    """
+    label = f'{_("refresh_now")} ({count})'
+    with ui.button(label, icon='refresh', on_click=on_click) \
+            .props('flat dense no-caps') \
+            .classes('tga-refresh-btn') as btn:
+        tip = ui.tooltip(f'{_("refresh_now")} · {count} {_("uploads")}')
+    return btn, tip
+
+
 # ── Reihenfolge / Spalteninhalt ───────────────────────────────
 
 def newest_first(rows):
