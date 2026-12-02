@@ -121,8 +121,12 @@ STRINGS = {
                           'de': 'Eine .tseq fuer alle Proben im Pan, in Pan-Reihenfolge'},
     'download_pan_no_slot': {'en': 'Nothing is in the pan yet - assign a slot first',
                              'de': 'Im Pan liegt noch nichts - zuerst einen Slot vergeben'},
-    'batch_done': {'en': 'Batch written: {name} ({n} procedures)',
-                   'de': 'Batch geschrieben: {name} ({n} Ablaeufe)'},
+    # DIT-290: the batch is written straight into the configured TPRC folder.
+    # There is no browser download (that would start in the Windows profile and
+    # cannot be pointed at another folder portably), so the toast says where the
+    # file landed - the operator opens that folder from Explorer / DIT-288.
+    'batch_done': {'en': 'Batch written: {name} ({n} procedures) in {folder}',
+                   'de': 'Batch geschrieben: {name} ({n} Ablaeufe) in {folder}'},
     'assign_slots': {'en': '◫ Assign slots', 'de': '◫ Slots zuweisen'},
     # The button numbers every waiting sample; the order is the registration
     # date, and numbering starts after the first slots reserved for internal use.
@@ -577,8 +581,13 @@ async def action_export_batch():
     try:
         result = await run.io_bound(backend.export_batch_tseq, list(selected))
         if result.get('ok'):
+            # DIT-290: no ui.download for a file that already sits in the
+            # configured folder. The native save dialog has no portable start
+            # directory, so a re-download would open the user profile again.
+            target = Path(result['file'])
             ui.notify(_('batch_done').format(n=result['count'],
-                                             name=Path(result['file']).name),
+                                             name=target.name,
+                                             folder=target.parent),
                       type='positive')
         else:
             ui.notify(result.get('reason') or 'Batch export failed', type='warning')
@@ -596,8 +605,13 @@ async def action_download_pan():
             return
         result = await run.io_bound(backend.export_pan_tseq)
         if result.get('ok'):
+            # Same rule as the batch button (DIT-290): the .tseq is already in
+            # the configured TPRC folder, so report that folder instead of
+            # offering a browser download that starts in the user profile.
+            target = Path(result['file'])
             ui.notify(_('batch_done').format(n=result['count'],
-                                             name=Path(result['file']).name),
+                                             name=target.name,
+                                             folder=target.parent),
                       type='positive')
         else:
             ui.notify(result.get('reason') or 'Pan export failed', type='warning')
