@@ -209,6 +209,12 @@ def build_record(procedure: Dict, sequence: int = 1,
         'procedure_name': procedure.get('procedure_name') or '',
         'gas_atmosphere': procedure.get('gas_atmosphere') or 'Nitrogen',
         'slot': procedure.get('slot') or procedure.get('pan_number'),
+        # DIT-297: the crucible/pan type and the operator have to reach the
+        # record. Both are optional here: the reference batch this module is
+        # checked against carries neither, so an omitted key keeps the exact
+        # byte-for-byte layout of that file.
+        'crucible_type': procedure.get('crucible_type') or procedure.get('crucible'),
+        'operator_name': procedure.get('operator_name') or procedure.get('operator'),
         # Purge flows, set in the app's Settings. A run without them carries
         # only temperature steps and TRIOS shows no pre-flow.
         'flows': procedure.get('flows') or {},

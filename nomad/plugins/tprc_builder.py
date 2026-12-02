@@ -34,6 +34,17 @@ T_BALFLOW = 0x13    # 16 B: flow_rate at +12 (LE)
 # Block ids start here in a real instrument program and run up sequentially.
 # They are never referenced elsewhere in the file (verified on exp4955.tprc).
 FIRST_BLOCK_ID = 903
+# Pan types as the TGA550 writes them. Measured on every real export under
+# legacy/tprc-testoutputs/ (7 files, all identical header): the payload carries
+# ``04 50 54 33 30`` (length 4 + "PT30") right after the operator TLV
+# (``02 PB``). "Platinum HT" is the TRIOS name for that same platinum pan.
+# There is NO aluminium export among the reference files, so there is no
+# measured marker to write for Alumina/Aluminum - those requests leave the
+# pan field untouched (see pan_marker_for()).
+PAN_MARKERS = {
+    'platinum': b'PT30',
+    'platinum ht': b'PT30',
+}
 BLOCK_FLAGS = {
     T_RAMP: b'\x00\x03\x00',
     T_ISO: b'\x00\x03\x00',
@@ -86,6 +97,100 @@ def _patch_after_marker(data: bytearray, marker: bytes, new_value: str):
     padded = new_bytes.ljust(old_len, b' ')
     data[name_start + 1:name_start + 1 + old_len] = padded
     return True
+
+
+def pan_marker_for(crucible_type) -> Optional[bytes]:
+    """Instrument marker for a requested crucible, or None when unknown.
+
+    ``Platinum`` and ``Platinum HT`` are the same pan on a TGA550 and both map
+    to ``PT30`` - measured at payload+42 in every real export under
+    legacy/tprc-testoutputs/ (``04 PT30`` after ``02 PB``).
+
+    ``Alumina``/``Aluminum`` intentionally return None: none of the reference
+    files is an aluminium run, so there is no measured marker code. Writing a
+    guessed one would put an unverified string into a file TRIOS has to load;
+    leaving the template's empty pan field alone is the honest choice.
+    """
+    if crucible_type is None:
+        return None
+    key = str(crucible_type).strip().lower()
+    if not key:
+        return None
+    if key in PAN_MARKERS:
+        return PAN_MARKERS[key]
+    if key.startswith('platinum'):
+        return PAN_MARKERS['platinum']
+    return None
+
+
+def _encode_tlv_string(value: str) -> bytes:
+    """One length-tagged ASCII string, the way TRIOS stores payload strings."""
+    raw = str(value).strip().encode('ascii', errors='replace')[:255]
+    return bytes([len(raw)]) + raw
+
+
+def _find_guid_tlv(data: bytearray, ps: int) -> int:
+    """Offset of the first ``0x24 + 36-char GUID`` field at/after ``ps``.
+
+    ``0x24`` is the length byte (36) and also happens to be the ASCII '$' that
+    the checks search for. The loadable device export (Downloads/sample.tseq)
+    has this field at ps+136, and TRIOS reads the operation GUID from there.
+    It is a TLV string like the others, so its end is a safe anchor for new
+    strings: nothing the reader already parses is moved.
+    """
+    i = data.find(b'$', ps)                 # '$' == 0x24 == the length byte
+    while i >= 0 and i + 37 <= len(data):
+        body = bytes(data[i + 1:i + 37])
+        if body.count(b'-') == 4 and all(
+                c in b'0123456789abcdefABCDEF-' for c in body):
+            return i
+        i = data.find(b'$', i + 1)
+    return -1
+
+
+def _insert_payload_tlvs(data: bytearray, values: List[str]) -> int:
+    """Append length-tagged strings to the payload's TLV list.
+
+    Position: immediately after the ``0x24`` GUID field (ps+136 in the base
+    template, i.e. ps+173.. in a built record). That field is a TLV string too;
+    the strings sit next to it, before the ``01 01 15 00 00 00 28`` block and
+    the data-directory path TLV.
+
+    Why not the instrument's header slot at ps+18? Measured on the reference
+    export: title TLV at ps+16 (len 0x16), operator at ps+39 (0x02 "PB"), pan
+    at ps+42 (0x04 "PT30"). Writing those bytes into the empty base grows the
+    header and pushes the $-GUID from ps+136 to ps+141 - exactly the shift
+    that made TRIOS reject a batch with "Guid should contain 32 digits"
+    (commit 28bacf9). TRIOS parses the operation GUID at a fixed offset in the
+    proven loadable export, so the GUID stays where it is and the new strings
+    go behind it. The encoding (one length byte + ASCII) is the instrument's;
+    the exact position is our choice, made to preserve that invariant.
+
+    Returns the number of bytes inserted (0 when nothing changed).
+    """
+    ps = _payload_start(data)
+    if ps < 0:
+        return 0
+    anchor = _find_guid_tlv(data, ps)
+    if anchor < 0:
+        return 0
+    blob = b''
+    for value in values:
+        tlv = _encode_tlv_string(value)
+        if len(tlv) <= 1:
+            continue
+        # Idempotent: a template (or an earlier pass) that already carries the
+        # string must not get a second copy.
+        if tlv in data:
+            continue
+        blob += tlv
+    if not blob:
+        return 0
+    pos = anchor + 37                      # 0x24 + 36 GUID characters
+    data[pos:pos] = blob
+    struct.pack_into('<I', data, ps,
+                     struct.unpack_from('<I', data, ps)[0] + len(blob))
+    return len(blob)
 
 
 def _find_sgmt_block(data: bytearray, type_byte: int, nth: int = 0):
@@ -386,6 +491,12 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     params keys:
       sample_name, procedure_name (strings)
       gas_atmosphere: 'Nitrogen' | 'Air' | etc.
+      slot / pan_number: pan (crucible) position, used in the method name
+      crucible_type: 'Platinum' | 'Platinum HT' writes the platinum pan marker
+        'PT30' into the payload; any other value leaves the pan field untouched
+        (no aluminium marker exists in the measured reference files).
+      operator_name: optional. When given, it is written as a length-tagged
+        string next to the pan type.
       cooling_ramp: optional. When true (or a dict with 'rate'/'end_temp'),
         ensure_cooling_ramp() is applied to the segments first, so the program
         ends in a cooling ramp. Default: leave the caller's segments as they
@@ -523,6 +634,25 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     if grew:
         struct.pack_into('<I', data, _payload_start(data),
                          struct.unpack_from('<I', data, _payload_start(data))[0] + grew)
+
+    # ── 6b. Pan type (and operator, when supplied) as length-tagged strings ──
+    # DIT-297: the request's crucible_type must land in the file, not only in
+    # the name. The instrument writes the platinum pan as ``04 PT30`` after
+    # the operator TLV; the empty base has an empty pan slot instead. The
+    # strings go behind the $-GUID here so that GUID stays at ps+136 (see
+    # _insert_payload_tlvs for the measured offsets and the reason).
+    pan_marker = pan_marker_for(params.get('crucible_type'))
+    if params.get('crucible_type') and pan_marker is None:
+        log.info("No measured pan marker for crucible_type=%r - leaving the "
+                 "pan field untouched", params.get('crucible_type'))
+    payload_tlvs = []
+    operator_name = params.get('operator_name')
+    if operator_name is not None and str(operator_name).strip():
+        payload_tlvs.append(str(operator_name))
+    if pan_marker:
+        payload_tlvs.append(pan_marker.decode('ascii'))
+    if payload_tlvs:
+        _insert_payload_tlvs(data, payload_tlvs)
 
     # ── 7. Purge flows, when the caller supplies them ──
     # The operator app owns these values (its Settings), so it usually calls
