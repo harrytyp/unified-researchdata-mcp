@@ -65,7 +65,11 @@ for label, key in ACTIONS:
 
 print('\n== 4. Operator-Anmeldung ==')
 check('Anmelde-Tor vorhanden', has(main, 'build_operator_gate'))
-check('Abmelden im Header', has(main, 'operator_sign_out'))
+check('Abmelden in der Toolbar',
+      has(main, 'operator_sign_out') and has(main, 'tga-signout-btn'))
+_header = main.split('with ui.header()', 1)[-1].split(
+    '# ── Operator sign-in gate', 1)[0]
+check('Abmelden nicht mehr im Header', 'operator_sign_out' not in _header)
 # No roster and no PIN any more: the account comes from the NOMAD sign-in, so the
 # settings only need to show it and offer sign-out.
 check('Operator-Konto in den Settings sichtbar',
