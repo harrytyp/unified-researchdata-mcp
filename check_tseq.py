@@ -7,7 +7,8 @@ sys.path.insert(0, 'nomad/plugins')
 
 from tseq_builder import (build_tseq, parse_tseq, split_to_tprc, record_length,
                           HEADER_LEN, TRAILER_LEN)
-from tprc_builder import build_tprc, parse_tprc, _payload_start
+from tprc_builder import (build_tprc, parse_tprc, _payload_start,
+                          has_cooling_ramp, ensure_cooling_ramp)
 
 REF = 'C:/Users/go75bel/Downloads/sample.tseq'
 d = open(REF, 'rb').read()
@@ -250,9 +251,9 @@ checks.append(('no slot: .tri path stays unprefixed',
 print('\n== the purge flows reach the program when they are asked for ==')
 # Die Fluesse stehen in den Settings der App, sind aber bewusst optional: die
 # importierbare Geraetedatei traegt sie nicht (nur Temperaturschritte), und ein
-# aufgezwungenes Paar machte jeden Record 64 B laenger als der Geraeteexport.
-# Wer sie will, bekommt sie - und zwar als MassFlow/BalanceFlow-Paar VOR jedem
-# Temperaturschritt, in der Reihenfolge, in der das Geraet sie schreibt.
+# aufgezwungenes Paar machte jeden Record laenger als der Geraeteexport.
+# DIT-292: Wer sie will, bekommt genau EIN MassFlow/BalanceFlow-Paar - und zwar
+# als ersten Block des Programms, nicht vor jedem Temperaturschritt.
 def _write_tmp(rec_bytes):
     p = os.path.join(tempfile.mkdtemp(prefix='flow_'), 'f.tprc')
     with open(p, 'wb') as f:
@@ -269,10 +270,15 @@ data = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
                                   'duration_min': 30.0}]}])
 blocks = [(b['type'], round(b['value1'], 1))
           for b in parse_tprc(_write_tmp(split_to_tprc(data)[0]))['segments']]
-want = [(0x0E, 200.0), (0x13, 200.0), (0x06, 600.0),
-        (0x0E, 200.0), (0x13, 200.0), (0x04, 30.0)]
-checks.append(('each step is preceded by MassFlow + BalanceFlow', blocks == want,
-               blocks))
+want = [(0x0E, 200.0), (0x13, 200.0), (0x06, 600.0), (0x04, 30.0)]
+checks.append(('exactly one MassFlow + BalanceFlow pair, before everything else',
+               blocks == want, blocks))
+checks.append(('the flow pair is the first block',
+               bool(blocks) and blocks[0][0] == 0x0E
+               and blocks[1][0] == 0x13, blocks[:2]))
+checks.append(('no flow pair is repeated before later steps',
+               [t for t, _ in blocks].count(0x0E) == 1
+               and [t for t, _ in blocks].count(0x13) == 1, blocks))
 
 data_no = build_tseq([{'sample_name': 'S', 'procedure_name': 'Ramp 600',
                        'slot': '01',
@@ -282,6 +288,30 @@ blocks_no = [b['type'] for b in
              parse_tprc(_write_tmp(split_to_tprc(data_no)[0]))['segments']]
 checks.append(('without flows the program stays pure temperature steps',
                blocks_no == [0x06], blocks_no))
+
+print('\n== a cooling ramp at the end (DIT-292) ==')
+warm = [{'type': 'ramp', 'end_temp': 600.0, 'rate': 10.0}]
+checks.append(('a heating-only program has no cooling ramp',
+               not has_cooling_ramp(warm), warm))
+cooled = ensure_cooling_ramp(warm)
+checks.append(('ensure_cooling_ramp appends one ramp, -20 K/min to 50 C',
+               len(cooled) == len(warm) + 1
+               and cooled[-1] == {'type': 'Ramp', 'end_temp': 50.0,
+                                  'rate': -20.0}, cooled))
+checks.append(('the appended ramp is detected as the cooling ramp',
+               has_cooling_ramp(cooled), cooled))
+checks.append(('ensure_cooling_ramp is idempotent (no second ramp)',
+               ensure_cooling_ramp(cooled) == cooled, ensure_cooling_ramp(cooled)))
+checks.append(('a -20/50 ramp is detected on its own (tolerance)',
+               has_cooling_ramp([{'type': 'ramp', 'end_temp': 50.0,
+                                  'rate': -20.0}])))
+checks.append(('a +10 ramp is not mistaken for a cooling ramp',
+               not has_cooling_ramp([{'type': 'ramp', 'end_temp': 50.0,
+                                      'rate': 10.0}])))
+# A program that already ends at the target temperature gets no second ramp.
+at_target = [{'type': 'ramp', 'end_temp': 50.0, 'rate': 10.0}]
+checks.append(('no ramp is added when the program already ends at 50 C',
+               ensure_cooling_ramp(at_target) == at_target, at_target))
 
 print('\n== the parser sees every block, not just the second one ==')
 # The parser used to start looking for the first SGMT at a fixed offset of 88.

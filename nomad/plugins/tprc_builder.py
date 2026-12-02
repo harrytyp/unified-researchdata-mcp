@@ -116,6 +116,87 @@ def _count_sgmt_blocks(data: bytearray, type_byte: int) -> int:
         pos += 4
 
 
+# A cooling ramp is a Ramp with a negative rate that comes down to about room
+# temperature. Measured on the instrument's own programs, the real value is
+# around -20 K/min ending at 50 degC; both numbers vary a little between
+# programs, so the check tolerates any rate <= -15 and any end_temp <= 60.
+# These limits are shared by has_cooling_ramp(), ensure_cooling_ramp() and the
+# validator, so a ramp that ensure_cooling_ramp() writes is always accepted by
+# build_tprc().
+COOLING_RATE_MAX = -15.0        # rate must be at least this negative
+COOLING_TEMP_MAX = 60.0         # ... and end at or below this temperature
+
+
+def _is_cooling_ramp_segment(seg: Dict) -> bool:
+    """One Ramp segment that looks like the cooling ramp at the program's end."""
+    if (seg.get('type') or 'Ramp').lower() != 'ramp':
+        return False
+    rate, end_temp = seg.get('rate'), seg.get('end_temp')
+    if rate is None or end_temp is None:
+        return False
+    try:
+        return float(rate) <= COOLING_RATE_MAX and float(end_temp) <= COOLING_TEMP_MAX
+    except (TypeError, ValueError):
+        return False
+
+
+def _last_ramp(segments: List[Dict]) -> Optional[Dict]:
+    """The last Ramp segment, ignoring isothermal holds / flow steps after it."""
+    for seg in reversed(segments or []):
+        if (seg.get('type') or 'Ramp').lower() == 'ramp':
+            return seg
+    return None
+
+
+def has_cooling_ramp(segments: List[Dict]) -> bool:
+    """Does the program already end in a cooling ramp?
+
+    The trailing Ramp decides - not just any Ramp in the list. A cooling ramp
+    is a Ramp with a negative rate (about -20) that ends near room temperature
+    (about 50 degC). The tolerances are the module constants COOLING_RATE_MAX
+    (-15) and COOLING_TEMP_MAX (60), so a real instrument program with a
+    slightly different rate or end temperature is still recognised.
+
+    An isothermal hold or a flow step after the cooling ramp is harmless: the
+    last Ramp is what matters, so such a program is not cooled a second time.
+    """
+    ramp = _last_ramp(segments)
+    return ramp is not None and _is_cooling_ramp_segment(ramp)
+
+
+def ensure_cooling_ramp(segments: List[Dict], rate: float = -20.0,
+                        end_temp: float = 50.0) -> List[Dict]:
+    """Return the segment list with a trailing cooling ramp, if it needs one.
+
+    The ramp is appended only when the program does not already end in one and
+    the last programmed temperature is above ``end_temp``. A program that
+    already ends at or below the target is left alone: cooling it further is
+    not part of the method the user entered.
+
+    ``rate`` is negative on purpose (the instrument writes the direction as a
+    negative ramp rate); ensure_cooling_ramp() is idempotent, so calling it
+    again on its own output returns the same list without a second ramp.
+
+    Returns a new list; the caller's list is not modified.
+    """
+    result = list(segments or [])
+    if has_cooling_ramp(result):
+        return result
+    ramp = _last_ramp(result)
+    if ramp is None:
+        # No temperature in the program at all - there is nothing to cool from.
+        return result
+    try:
+        last_temp = float(ramp.get('end_temp'))
+    except (TypeError, ValueError):
+        return result
+    if last_temp <= float(end_temp):
+        return result
+    result.append({'type': 'Ramp', 'end_temp': float(end_temp),
+                   'rate': float(rate)})
+    return result
+
+
 def _validate_segments(segments: List[Dict]) -> List[str]:
     """Check each segment has the fields it needs. Returns a list of
     human-readable problem descriptions (empty list = all valid).
@@ -128,11 +209,12 @@ def _validate_segments(segments: List[Dict]) -> List[str]:
     Mass Flow or Balance Flow segment needs flow_rate.
     A value of 0 is accepted (a user may genuinely want a 0 rate isn't
     physical, but a *missing* field is not the same as an intentional 0 —
-    only None is rejected). A *negative* rate/flow_rate/duration is always
-    rejected, regardless of segment type - this format always records these
-    as positive magnitudes (direction/effect is implied by the segment type
-    and its target, not by the sign of the number), so a negative value can
-    only be a data-entry mistake, never an intentional value.
+    only None is rejected). A *negative* rate/flow_rate/duration is rejected,
+    regardless of segment type - this format normally records these as
+    positive magnitudes (direction/effect is implied by the segment type and
+    its target, not by the sign of the number). The one exception (DIT-292)
+    is the cooling ramp at the end: a Ramp with the negative rate and low end
+    temperature that ensure_cooling_ramp() writes, which must pass validation.
     """
     def _negative(seg, field):
         value = seg.get(field)
@@ -147,7 +229,7 @@ def _validate_segments(segments: List[Dict]) -> List[str]:
                 problems.append(f"{label} is missing end_temp")
             if seg.get('rate') is None:
                 problems.append(f"{label} is missing rate")
-            elif _negative(seg, 'rate'):
+            elif _negative(seg, 'rate') and not _is_cooling_ramp_segment(seg):
                 problems.append(f"{label} has a negative rate ({seg['rate']}) - enter it as a positive magnitude")
         elif seg_type == 'isothermal':
             if seg.get('duration_min') is None:
@@ -304,6 +386,10 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
     params keys:
       sample_name, procedure_name (strings)
       gas_atmosphere: 'Nitrogen' | 'Air' | etc.
+      cooling_ramp: optional. When true (or a dict with 'rate'/'end_temp'),
+        ensure_cooling_ramp() is applied to the segments first, so the program
+        ends in a cooling ramp. Default: leave the caller's segments as they
+        are - the reference batch carries no extra ramp, so this must be opt-in.
     segments: ordered list of dicts, one per procedure step:
       {'type': 'Ramp', 'end_temp': <float>, 'rate': <float>}
       {'type': 'Isothermal', 'duration_min': <float>}
@@ -341,6 +427,19 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
         Block size 16, flags 00 03 03.
     """
     log = logger or globals()['logger']
+
+    # DIT-292: the caller decides whether the program gets the cooling ramp at
+    # the end. Applying it unconditionally would add a segment to every built
+    # program and break the byte-for-byte comparison with the reference batch,
+    # which carries none.
+    cooling = params.get('cooling_ramp')
+    if cooling:
+        options = cooling if isinstance(cooling, dict) else {}
+        segments = ensure_cooling_ramp(
+            segments,
+            rate=float(options.get('rate', -20.0)),
+            end_temp=float(options.get('end_temp', 50.0)),
+        )
 
     problems = _validate_segments(segments)
     if problems:
@@ -439,20 +538,27 @@ def build_tprc(params: Dict, segments: List[Dict], template_path: Optional[Path]
 
 def apply_flows(tprc: bytes, sample_flow: Optional[float] = None,
                 balance_flow: Optional[float] = None) -> bytes:
-    """Put the purge flow pair in front of every temperature step.
+    """Put the purge flow pair once, at the beginning of the program.
 
     A .tprc that arrives from the server carries only the temperature program.
     The purge flows are the LAB's instrument setup, and they live in exactly one
     place: the operator app's Settings. So the app applies them here, on the way
     to the TRIOS folder - for the batch export and for a single download alike.
 
+    DIT-292: the pair is written ONCE, before the first step - not before every
+    step. On the instrument a MassFlow + BalanceFlow pair appears only where a
+    flow step was programmed; the standard method says it once at the start
+    (legacy/tprc-testoutputs/exp4955.tprc: Mass 200, Bal 200, Iso 15, ...,
+    Mass 40, Bal 40, Ramp ...). Writing it in front of every temperature step
+    added flow steps the method never had.
+
     Returning the input unchanged when no flow is given keeps the byte-for-byte
     layout of a program without flows intact (that is the shape the known-good
-    device file has).
+    device file has). A file that already carries a MassFlow block is also
+    returned unchanged, so a re-download or retry cannot stack a second pair.
 
-    Measured on a real instrument program (legacy/tprc-testoutputs/exp4955.tprc):
-    a MassFlow + BalanceFlow pair precedes each step, block ids run sequentially
-    from 903, and the ids are never referenced elsewhere in the file.
+    Block ids run sequentially from 903 over the emitted blocks and are never
+    referenced elsewhere in the file.
     """
     if sample_flow is None and balance_flow is None:
         return tprc
@@ -492,18 +598,17 @@ def apply_flows(tprc: bytes, sample_flow: Optional[float] = None,
     if any(seg_type == T_MASSFLOW for seg_type, _ in blocks):
         return tprc
 
-    # Renumber sequentially and insert the flow pair before each temperature
-    # step - the order the instrument itself writes them in.
+    # Renumber sequentially and put the flow pair ONCE, at the start (DIT-292).
+    # Every existing block follows unchanged, in its original order.
     out = bytearray()
     bid = FIRST_BLOCK_ID
-    for seg_type, block in blocks:
-        if seg_type in (T_RAMP, T_ISO):
-            if sample_flow is not None:
-                out += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
-                bid += 1
-            if balance_flow is not None:
-                out += _make_sgmt_block(T_BALFLOW, bid, float(balance_flow))
-                bid += 1
+    if sample_flow is not None:
+        out += _make_sgmt_block(T_MASSFLOW, bid, float(sample_flow))
+        bid += 1
+    if balance_flow is not None:
+        out += _make_sgmt_block(T_BALFLOW, bid, float(balance_flow))
+        bid += 1
+    for _seg_type, block in blocks:
         block = bytearray(block)
         struct.pack_into('<I', block, 8, bid)
         bid += 1

@@ -6,9 +6,9 @@ wird die ganze Kette:
     1. Der Antrag traegt KEINE Fluesse mehr (das Formular bietet sie nicht an,
        und build_archive schreibt sie nicht).
     2. Die .tprc, die der Server erzeugt, traegt nur Temperaturschritte.
-    3. tprc_builder.apply_flows setzt mit den Werten aus den Settings das
-       MassFlow/BalanceFlow-Paar vor jeden Schritt - das ist der Weg, den die
-       App fuer Einzel-Download UND Batch nimmt.
+    3. tprc_builder.apply_flows setzt mit den Werten aus den Settings EIN
+       MassFlow/BalanceFlow-Paar an den Programmanfang - das ist der Weg, den
+       die App fuer Einzel-Download UND Batch nimmt.
 
 Am Ende wird der Test-Antrag geloescht.
 
