@@ -102,6 +102,13 @@ STRINGS = {
     # is; this is the "sync NOW" button, and the toast reports what it fetched.
     'refresh_now': {'en': 'Refresh now', 'de': 'Jetzt aktualisieren'},
     'refresh_done': {'en': '{n} uploads fetched', 'de': '{n} Uploads geladen'},
+    # DIT-288: open the TPRC folder in Explorer. The folder may not exist on a
+    # fresh machine; it is created before opening, and a failure is a toast.
+    'open_folder': {'en': 'Open TPRC folder', 'de': 'TPRC-Ordner öffnen'},
+    'open_folder_missing': {'en': 'No TPRC folder configured (Settings)',
+                            'de': 'Kein TPRC-Ordner eingestellt (Einstellungen)'},
+    'open_folder_failed': {'en': 'Could not open folder: ',
+                           'de': 'Ordner konnte nicht geöffnet werden: '},
     'loading_samples': {'en': 'Loading samples…', 'de': 'Lade Proben…'},
     'selected': {'en': 'selected', 'de': 'ausgewählt'},
     'dl_tprc': {'en': '⬇ Load .tprc', 'de': '⬇ .tprc laden'},
@@ -430,6 +437,40 @@ async def do_refresh(manual: bool = True):
             ui.notify(f'Refresh failed: {e}', type='warning')
         except Exception:
             pass
+
+# ── Open TPRC folder (DIT-288) ────────────────────────────────
+
+def open_trios_import_dir() -> bool:
+    """Open config['trios_import_dir'] in Explorer. Never raises.
+
+    A fresh install has no folder yet, so create it (parents included) before
+    opening. Any failure becomes a notification - the toolbar must not take the
+    page down. Call this through open_import_folder(), which moves the blocking
+    mkdir/startfile off the event loop.
+    """
+    path = str(backend.config.get('trios_import_dir') or '').strip()
+    if not path:
+        try:
+            ui.notify(_('open_folder_missing'), type='warning')
+        except Exception:
+            pass
+        return False
+    try:
+        folder = Path(path).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(folder))
+        return True
+    except Exception as e:
+        try:
+            ui.notify(f"{_('open_folder_failed')}{e}", type='negative')
+        except Exception:
+            pass
+        return False
+
+
+async def open_import_folder():
+    """Run the Explorer call in the worker thread (os.startfile can block)."""
+    await run.io_bound(open_trios_import_dir)
 
 # ── Board ──────────────────────────────────────────────────────
 
@@ -971,6 +1012,9 @@ def build_settings():
                 with ui.row().classes('items-center gap-1 w-full'):
                     imp_in = ui.input(_('import_dir'),
                                       value=cfg.get('trios_import_dir', '')).classes('flex-1')
+                    ui_board.build_open_folder_button(
+                        open_import_folder,
+                        classes='tga-open-folder-settings-btn')
                     ui.icon('info').classes('text-grey-6').tooltip(_('import_dir_hint'))
                 ui.label(_('import_dir_hint')).classes('text-xs text-grey-6 tga-sub')
                 with ui.row().classes('items-center gap-1 w-full'):
@@ -1298,6 +1342,8 @@ def index():
                 refs['btn_refresh'], refs['refresh_tip'] = \
                     ui_board.build_refresh_button(
                         lambda: do_refresh(manual=True), len(backend.uploads))
+                # DIT-288: open the folder the app downloads .tprc/.tseq into.
+                ui_board.build_open_folder_button(open_import_folder)
                 # DIT-295: sign-out belongs with the other toolbar controls on
                 # the right, not as a prominent button next to the name. It
                 # still calls the one handler, so the behaviour is unchanged.
