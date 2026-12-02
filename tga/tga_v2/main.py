@@ -1250,14 +1250,15 @@ def index():
             refs['update_box'] = ui.row().classes('items-center gap-2')
             refs['sync_box'] = ui.row().classes('items-center gap-2')
             # Who is working: the audit trail starts here, so it is always visible.
-            with ui.row().classes('items-center gap-1 px-2 py-1 rounded '
+            # The name stays in the header; sign-out moved down to the toolbar
+            # (DIT-295). A long name truncates instead of pushing the header
+            # controls off the edge.
+            with ui.row().classes('items-center gap-1 px-2 py-1 rounded min-w-0 '
                                   'bg-white/10 tga-operator-chip'):
                 ui.icon('badge').classes('text-white text-base')
                 ui.label(str(backend.current_operator() or '')).classes(
-                    'text-sm text-white font-bold tga-operator-name')
-                ui.button('', icon='logout', on_click=operator_sign_out) \
-                    .props('flat round dense size=sm color=white') \
-                    .tooltip(_('op_signout'))
+                    'text-sm text-white font-bold tga-operator-name '
+                    'truncate max-w-[18rem]')
             ui.button('', on_click=do_refresh).props('icon=refresh flat round dense text-white')
             refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
                 .props('icon=chevron_right flat round dense text-white') \
@@ -1297,6 +1298,14 @@ def index():
                 refs['btn_refresh'], refs['refresh_tip'] = \
                     ui_board.build_refresh_button(
                         lambda: do_refresh(manual=True), len(backend.uploads))
+                # DIT-295: sign-out belongs with the other toolbar controls on
+                # the right, not as a prominent button next to the name. It
+                # still calls the one handler, so the behaviour is unchanged.
+                ui.button(_('op_signout'), icon='logout',
+                          on_click=operator_sign_out) \
+                    .props('flat dense no-caps') \
+                    .classes('tga-signout-btn') \
+                    .tooltip(_('op_signout'))
             with ui.tab_panels(tabs, value=tab_board).classes('w-full flex-1 min-h-0'):
                 with ui.tab_panel(tab_board):
                     refs['board_container'] = ui.column().classes('w-full')

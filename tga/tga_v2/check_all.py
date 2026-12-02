@@ -19,6 +19,7 @@ import os
 import re
 import struct
 import sys
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
@@ -86,13 +87,19 @@ def wait_until(page, expr, timeout=20000, step=250):
     """Warten, bis eine JS-Bedingung wahr ist - statt fester Sleeps.
 
     Die App arbeitet ueber den WebSocket: Klick -> Server -> Neuzeichnen. Feste
-    Wartezeiten pruefen je nach Maschine den Zustand von vorher.
+    Wartezeiten pruefen je nach Maschine den Zustand von vorher. Waehrend einer
+    Navigation kann `page.evaluate` kurz fehlschlagen (kein document.body) -
+    das ist kein Fehlschlag der Bedingung, sondern wird bis zum Timeout erneut
+    versucht.
     """
     import time as _t
     end = _t.time() + timeout / 1000
     while _t.time() < end:
-        if page.evaluate(expr):
-            return True
+        try:
+            if page.evaluate(expr):
+                return True
+        except Exception:
+            pass            # Navigation/Reload laeuft noch
         page.wait_for_timeout(step)
     return False
 
@@ -401,6 +408,100 @@ def main():
                 check('Pan-Nummer im Methodennamen',
                       all(re.search(r'\d\d - ', r['tri']) for r in recs),
                       [r['tri'] for r in recs][:3])
+
+        print('== Sign out in the toolbar ==')
+        # DIT-295: sign-out belongs in the toolbar row with the other controls
+        # (refresh), not next to the operator name in the header.
+        signout_btn = page.locator('button.tga-signout-btn')
+        check('Sign-out-Knopf in der Toolbar', signout_btn.count() == 1,
+              signout_btn.count())
+        if signout_btn.count():
+            in_header = page.evaluate("""() => {
+                const b = document.querySelector('button.tga-signout-btn');
+                return !!(b && b.closest('.q-header'));
+            }""")
+            check('Sign-out nicht mehr im Header', not in_header, in_header)
+
+            refresh_btn = page.locator('button.tga-refresh-btn')
+            if refresh_btn.count():
+                sb = signout_btn.first.bounding_box()
+                rb = refresh_btn.first.bounding_box()
+                # Same row: compare the vertical position, not the centre, so a
+                # taller label on one button cannot hide a wrapped row.
+                same_row = bool(sb and rb and abs(sb['y'] - rb['y']) <= 4)
+                check('Sign-out sitzt in derselben Reihe wie Refresh', same_row,
+                      f"signout y={sb['y'] if sb else None} "
+                      f"refresh y={rb['y'] if rb else None}")
+                check('Sign-out steht rechts von den anderen Bedienelementen',
+                      bool(sb and rb and sb['x'] > rb['x']),
+                      f"signout x={sb['x'] if sb else None} "
+                      f"refresh x={rb['x'] if rb else None}")
+
+            tip = ''
+            try:
+                signout_btn.first.hover()
+                page.wait_for_timeout(700)
+                tip = page.evaluate("""() => {
+                    const t = [...document.querySelectorAll('.q-tooltip')]
+                        .find(e => e.offsetParent !== null
+                                   || getComputedStyle(e).display !== 'none');
+                    return t ? t.innerText.trim() : '';
+                }""")
+            except Exception:
+                pass
+            check('Sign-out traegt einen Tooltip', bool(tip), repr(tip))
+            caps = page.evaluate("""() => {
+                const b = document.querySelector('button.tga-signout-btn');
+                return b ? getComputedStyle(b).textTransform : '';
+            }""")
+            check('Sign-out ohne Grossbuchstaben (no-caps)', caps == 'none', caps)
+
+            # The handler signs out and reloads the page. Back up the test
+            # instance's config, prove the single click lands on the gate, then
+            # restore the account and reload - the run must not end signed out.
+            # No backup (no config file) means no click: better a skipped
+            # destructive check than a broken run.
+            cfg_dir = os.environ.get('TGA_CONFIG_DIR')
+            cfg_file = ((Path(cfg_dir) if cfg_dir else Path.home())
+                        / '.tga_nomad_config.json')
+            before_name = (page.locator('.tga-operator-name').first.inner_text()
+                           if page.locator('.tga-operator-name').count() else '')
+            backup = cfg_file.read_bytes() if cfg_file.exists() else None
+            if backup is None:
+                print('  (Hinweis) keine Config gefunden - Klick nicht ausgefuehrt')
+            else:
+                try:
+                    signout_btn.first.click()
+                    gone = wait_until(
+                        page,
+                        "() => /Who is at the instrument|Wer steht am Geraet/i"
+                        ".test(document.body.innerText)",
+                        20000)
+                    check('ein Klick meldet ab (Anmelde-Tor erscheint)', gone)
+                    # The gate only appears after the handler has written the
+                    # signed-out config; give that atomic write a moment before
+                    # putting the backup back, so it cannot overwrite it.
+                    page.wait_for_timeout(400)
+                finally:
+                    cfg_file.write_bytes(backup)
+                    # The header is built before index() re-reads the config
+                    # file (that sync exists for the gate), so the first reload
+                    # refreshes the process copy and the second renders the
+                    # name again.
+                    page.reload(wait_until='domcontentloaded', timeout=90000)
+                    wait_cards(page)
+                    page.reload(wait_until='domcontentloaded', timeout=90000)
+                    try:
+                        page.locator('.tga-operator-name').first.wait_for(
+                            state='visible', timeout=30000)
+                    except Exception:
+                        pass
+                    wait_cards(page)
+                    back = (page.locator('.tga-operator-name').first.inner_text()
+                            if page.locator('.tga-operator-name').count() else '')
+                    check('Session nach dem Klick wiederhergestellt',
+                          bool(before_name) and back == before_name,
+                          f'{before_name!r} -> {back!r}')
 
         page.screenshot(path=os.path.join(os.environ.get('TEMP', '.'), 'all_board.png'),
                         timeout=8000)
