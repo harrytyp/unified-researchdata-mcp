@@ -50,14 +50,13 @@ async def test_full_app_flow(user: User):
     _cfg['operator_account'] = {'name': 'Martin Schramm',
                                 'since': '2026-12-01T12:00:00'}
     _cfg_path.write_text(_json.dumps(_cfg), encoding='utf-8')
-    # The app process may hold an old in-memory config; opening a NEW page makes
-    # it read the file again (the gate does that on purpose).
-    await asyncio.sleep(0.5)
-    await user.open('/')
-    await asyncio.sleep(2.0)
+    # DIT-282: the gate polls the config file and rebuilds itself into the
+    # board. No page reload, no app restart - exactly the bug where the app
+    # stayed on the gate until the EXE was restarted.
+    await asyncio.sleep(2.5)
     await user.should_not_see('Who is at the instrument?')
     await user.should_see('Martin Schramm')
-    print('0. OPERATOR GATE OK (NOMAD sign-in, no PIN)')
+    print('0. OPERATOR GATE OK (NOMAD sign-in picked up without reload)')
 
     # 1. Tabs render, but the old blue title band with the program name is gone
     #    (DIT-296) - the window title already names the app.

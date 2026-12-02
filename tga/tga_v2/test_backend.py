@@ -545,3 +545,66 @@ def test_dit290_batch_export_writes_into_configured_folder(tmp_path, monkeypatch
     assert again['ok'], again
     assert Path(again['file']).name == target.name, again['file']
     assert Path(again['file']).parent.resolve() == folder.resolve()
+
+
+# ── DIT-282: a running app picks up the NOMAD sign-in by itself ────────────
+def test_dit282_pick_up_operator_login(tmp_path, monkeypatch):
+    """The running app adopts a sign-in written into the config file.
+
+    This is the REGRESSION for "nothing happens after NOMAD sign-in, the
+    operator has to restart the EXE": a Backend instance that was built before
+    the sign-in holds an old config copy. The browser tab writes account + PAT
+    into the file; ``pick_up_operator_login`` must read it, report the operator
+    and replace the client with one bound to the new token - no restart.
+    """
+    import copy
+    import backend as B
+
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+
+    seed = copy.deepcopy(B.DEFAULT_CONFIG)
+    seed.update({'nomad_url': 'https://nomad.example',
+                 'operator_account': {}, 'nomad_pat': ''})
+    B.save_config(seed)
+
+    # The app process starts before anybody signs in.
+    b = B.Backend(client=None)
+    assert b.current_operator() is None
+    assert b.operator_signed_in() is False
+    assert b.client is None
+    # First poll establishes the file's change marker.
+    assert b.pick_up_operator_login() is False
+
+    # A ~1 Hz poll must not parse the unchanged config file again.
+    calls = []
+    original_load = B.load_config
+    monkeypatch.setattr(
+        B, 'load_config', lambda: (calls.append(1), original_load())[1])
+    assert b.pick_up_operator_login() is False
+    assert calls == [], 'unchanged config must not be re-read by the timer'
+
+    # The landing page wrote the verified NOMAD account and PAT into the file.
+    fresh = original_load()
+    fresh['operator_account'] = {'name': 'Martin Schramm',
+                                 'since': '2026-12-02T10:00:00'}
+    fresh['nomad_pat'] = 'nomad_pat_' + 'x' * 43
+    B.save_config(fresh)
+
+    # Still the old in-memory copy - exactly the state that used to need a
+    # restart. The pick-up call is all the gate timer does.
+    assert b.current_operator() is None
+    assert b.pick_up_operator_login() is True
+    assert b.current_operator() == 'Martin Schramm'
+    assert b.operator_signed_in() is True
+    assert calls == [1], 'the changed file is read exactly once'
+
+    # A FRESH client bound to the new PAT, so the board can work immediately.
+    assert isinstance(b.client, B.NomadClient)
+    assert b.client.pat == fresh['nomad_pat']
+    assert b.client.base_url == 'https://nomad.example'
+
+    # Later polls keep the same client and do not touch the file again.
+    client = b.client
+    assert b.pick_up_operator_login() is True
+    assert b.client is client
+    assert calls == [1]

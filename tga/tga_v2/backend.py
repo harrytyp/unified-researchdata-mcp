@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from nomad_client import NomadApiError
+from nomad_client import NomadApiError, NomadClient
 
 # ─── Config ────────────────────────────────────────────────────
 
@@ -490,6 +490,11 @@ class Backend:
         # written by an earlier run also carries '' , and comparing equal would
         # skip it forever, so nothing would ever be retried after a restart.
         self._queue_tick = datetime.now().isoformat(timespec='microseconds')
+        # DIT-282: mtime of the config file at the last login check. The gate
+        # polls for a NOMAD sign-in that was written by a browser tab; the file
+        # is only parsed again when its mtime actually changed, so a 1 Hz timer
+        # does not re-read (and re-parse) the JSON on every tick.
+        self._login_file_stamp = None
 
     # ── Logging ────────────────────────────────────────────────
 
@@ -1016,6 +1021,65 @@ class Backend:
         """True when an account AND the matching token are present."""
         import operator_identity
         return operator_identity.signed_in(self.config)
+
+    # ── Picking up a sign-in that happened while the app was running ──
+
+    def _config_file_stamp(self):
+        """Cheap change marker for the config file (no JSON parsing)."""
+        try:
+            return CONFIG_FILE.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def pick_up_operator_login(self) -> bool:
+        """Adopt a NOMAD sign-in that was written into the config file.
+
+        DIT-282: the sign-in runs in a browser tab. The landing page POSTs the
+        token to /api/operator-login, which updates this process's Backend - but
+        when the app runs in a separate process (packaged EXE) or the page was
+        built before the request arrived, an already open page still shows the
+        gate. This method is the one place that re-reads the account and token
+        from the config file and replaces the client with one bound to the new
+        PAT.
+
+        It is safe to call from a ~1 Hz timer: the file's mtime is compared
+        first, so the JSON is only parsed when something actually changed.
+        Returns True once an operator (with a usable client) is available.
+        """
+        import operator_identity
+
+        adopted = False
+        if not self.operator_signed_in():
+            stamp = self._config_file_stamp()
+            if stamp != self._login_file_stamp:
+                self._login_file_stamp = stamp
+                try:
+                    fresh = load_config()
+                except Exception:
+                    fresh = None
+                if fresh and operator_identity.signed_in(fresh):
+                    # Only the two identity keys are taken over. Other config
+                    # changes belong to this process and must not be clobbered
+                    # by an older file snapshot.
+                    self.config['operator_account'] = fresh.get('operator_account')
+                    self.config['nomad_pat'] = operator_identity.pat(fresh)
+                    adopted = True
+                    self.log(
+                        f'Operator signed in through NOMAD: '
+                        f'{operator_identity.name(self.config)}', 'ok')
+
+        if not self.operator_signed_in():
+            return False
+
+        if adopted or self.client is None:
+            # A sign-in without a client would leave the board unable to talk to
+            # NOMAD; build the same client the first render would have created.
+            # On adoption a stale client is replaced: it is bound to the old PAT.
+            self.client = NomadClient(
+                self.config.get('nomad_url', ''),
+                operator_identity.pat(self.config),
+                verify=self.config.get('verify_ssl', False))
+        return True
 
     def save_operator_comment(self, uid, text):
         """Operator-Kommentar speichern: lokal, Datei im Results-Ordner, dann NOMAD.
