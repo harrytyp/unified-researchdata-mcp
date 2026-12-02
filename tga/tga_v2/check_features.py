@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-BASE = Path('C:/Users/go75bel/urm-work/unified-researchdata-mcp/tga/tga_v2')
+BASE = Path(__file__).resolve().parent
 main = (BASE / 'main.py').read_text(encoding='utf-8')
 board = (BASE / 'ui_board.py').read_text(encoding='utf-8')
 detail = (BASE / 'ui_detail.py').read_text(encoding='utf-8')

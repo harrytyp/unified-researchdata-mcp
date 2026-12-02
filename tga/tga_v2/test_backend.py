@@ -401,3 +401,91 @@ def test_dit283_internal_slots(tmp_path, monkeypatch):
     assert result == {'ok': True, 'reserved': True}
     assert b.slot_for('DIT-MANUAL') == '03'
     assert b.next_free_slot() == '12'      # still skipped for automatic use
+
+
+# ── DIT-287: Datums-Reihenfolge fuer Board UND Liste ───────────────────────
+# Die Eingabe kommt absichtlich unsortiert (Mitte, neueste, aelteste). Der
+# Standard ist "neueste zuerst"; die Wahl liegt in der Config und wird auch
+# von der Liste benutzt. Ein Slot darf die Position NICHT veraendern.
+import copy as _copy
+import backend as _B
+
+
+class _OrderClient:
+    """Fake NOMAD: only upload dates matter for this test."""
+
+    def __init__(self, dates):
+        self.dates = dates
+
+    def list_uploads(self, per_page=100):
+        return [{'upload_id': uid, 'upload_name': uid,
+                 'upload_create_time': ts, 'entries': 1}
+                for uid, ts in self.dates]
+
+    def list_upload_entries(self, uid):
+        return [{'entry_metadata': {
+            'entry_type': 'TgaMeasurement',
+            'main_author': {'user_id': 'u1', 'name': 'Order Test'},
+            'data': {'sample': {'sample_name': uid},
+                     'procedure_name': '10K_min'}}}]
+
+    def list_raw_files(self, uid):
+        return []
+
+
+_dates = [('MID', '2026-02-03T10:00:00'),
+          ('NEW', '2026-02-06T10:00:00'),
+          ('OLD', '2026-02-01T10:00:00'),
+          ('D2', '2026-02-02T10:00:00'),
+          ('D4', '2026-02-04T10:00:00'),
+          ('D5', '2026-02-05T10:00:00')]
+NEWEST = ['NEW', 'D5', 'D4', 'MID', 'D2', 'OLD']
+OLDEST = list(reversed(NEWEST))
+_orig_cfg_file = _B.CONFIG_FILE
+_orig_cfg_dir = Path(tempfile.mkdtemp(prefix='tga_dit287_'))
+_B.CONFIG_FILE = _orig_cfg_dir / '.tga_nomad_config.json'
+bo = _B.Backend(client=_OrderClient(_dates))
+bo.config = _copy.deepcopy(_B.DEFAULT_CONFIG)
+bo.config.update({'sort_order': 'newest', 'sample_status': {},
+                  'slot_assignments': {}, 'work_queue': [],
+                  'measured_last_n': 5})
+
+# Default: refresh and both views are newest-first.
+rows287 = bo.refresh()
+assert [r['upload_id'] for r in rows287] == NEWEST, rows287
+import ui_board as _board
+import ui_list as _list
+assert [r['upload_id'] for r in _board.column_rows(bo, 'pending')] == NEWEST
+_list._sort = ('created', False)
+assert [r['upload_id'] for r in _list.sort_rows(bo.uploads, bo)] == NEWEST
+
+# Putting a sample in a pan slot must not move it in the date order.
+bo.assign_slot('MID', '06')
+assert [r['upload_id'] for r in bo._sort_rows(bo.uploads)] == \
+    NEWEST, 'a slot must not reorder the board'
+# Back to all-pending for the column-order assertions below.
+bo.clear_slot('MID')
+bo.config['sample_status'] = {}
+
+# Switching the persisted config value flips refresh, board and list.
+bo.set_sort_order('oldest')
+assert bo.config['sort_order'] == 'oldest'
+assert load_config()['sort_order'] == 'oldest', 'sort order must survive a restart'
+rows287 = bo.refresh()
+assert [r['upload_id'] for r in rows287] == OLDEST, rows287
+assert [r['upload_id'] for r in _board.column_rows(bo, 'pending')] == OLDEST
+assert [r['upload_id'] for r in _list.sort_rows(bo.uploads, bo)] == OLDEST
+
+# Measured column: the cut picks the NEWEST N before displaying them.
+bo.config['sample_status'] = {
+    uid: {'status': 'measured', 'ts': '2026-02-07T10:00:00'}
+    for uid, _ts in _dates}
+bo.config['measured_last_n'] = 5
+bo.set_sort_order('newest')
+assert [r['upload_id'] for r in _board.measured_rows(bo)] == NEWEST[:5]
+bo.set_sort_order('oldest')
+# Newest five are still selected; only their display order changes (OLD stays out).
+assert [r['upload_id'] for r in _board.measured_rows(bo)] == list(reversed(NEWEST[:5]))
+print('DIT-287: Datums-Sortierung (newest/oldest, Board+Liste) + Measured-Cut OK')
+
+_B.CONFIG_FILE = _orig_cfg_file

@@ -130,6 +130,10 @@ STRINGS = {
     'all_statuses': {'en': 'All statuses', 'de': 'Alle Status'},
     'samples': {'en': 'samples', 'de': 'Proben'},
     'click_sort': {'en': 'Click to sort', 'de': 'Klicken zum Sortieren'},
+    # DIT-287: one persisted date order for board and list.
+    'sort_by_date': {'en': 'Sort by date', 'de': 'Nach Datum sortieren'},
+    'sort_newest': {'en': 'Newest first', 'de': 'Neueste zuerst'},
+    'sort_oldest': {'en': 'Oldest first', 'de': 'Aelteste zuerst'},
     'details_tooltip': {'en': 'Click for details', 'de': 'Klicken für Details'},
     'sample_id_label': {'en': 'Sample ID', 'de': 'Proben-ID'},
     # Short sample id (first chars of the upload_id) shown on every card.
@@ -1359,6 +1363,7 @@ def index():
     ui_board.on_download_pan = action_download_pan
     ui_list.on_open_detail = open_detail
     ui_list.on_selection_change = update_action_bar
+    ui_list.on_redraw = redraw_all
     ui_detail.on_status_changed = redraw_all
     ui_detail.on_close_detail = lambda: toggle_detail(False)
 

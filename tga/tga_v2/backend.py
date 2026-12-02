@@ -44,6 +44,9 @@ DEFAULT_CONFIG = {
     # for the lab's INTERNAL use; pan numbering starts after them.
     'external_slots': 5,
     'measured_last_n': 25,         # wie viele gemessene Einträge die Measured-Spalte zeigt
+    # Date order of board and list: 'newest' (request arrival, newest first) or
+    # 'oldest'. One value drives both views, so they can never disagree.
+    'sort_order': 'newest',
     # Instrumenten-Defaults (Settings -> Instrument). Sie gelten für einen neuen
     # Sample-Auftrag; ein Pro-Sample-Override liegt in 'sample_gas'.
     'gas_default': 'N2',           # 'N2' oder 'Air'
@@ -358,6 +361,23 @@ def by_registration(rows):
                                  str(r.get('upload_id') or '')))
 
 
+DATE_SORT_ORDERS = ('newest', 'oldest')
+
+
+def sort_rows(rows, order='newest'):
+    """Display order by request arrival (DIT-287).
+
+    'Time' is `upload_create_time`, never a status timestamp or a pan slot: a
+    sample that is moved around the board or gets a slot keeps its position.
+    Newest first is the default; the same rule is used by the board and list.
+    """
+    reverse = str(order or 'newest').lower() != 'oldest'
+    return sorted(rows or [],
+                  key=lambda r: (str(r.get('upload_create_time') or ''),
+                                 str(r.get('upload_id') or '')),
+                  reverse=reverse)
+
+
 def _flows_applied(flows) -> bool:
     """Traegt das Profil ueberhaupt einen Fluss, den die App einsetzen soll?"""
     return bool(flows) and (flows.get('sample') is not None
@@ -480,6 +500,29 @@ class Backend:
             self.log_lines = self.log_lines[-500:]
         if self.on_log:
             self.on_log(*entry)
+
+    # ── Display order (DIT-287) ───────────────────────────────
+
+    def sort_order(self):
+        """Persisted date order, with a safe fallback for old/edited configs."""
+        order = str(self.config.get('sort_order') or 'newest').lower()
+        return order if order in DATE_SORT_ORDERS else 'newest'
+
+    def set_sort_order(self, order):
+        """Persist 'newest'/'oldest' so board and list survive a restart."""
+        order = str(order or '').lower()
+        if order not in DATE_SORT_ORDERS:
+            return False
+        self.config['sort_order'] = order
+        try:
+            save_config(self.config)
+        except Exception as e:
+            self.log(f'Could not save sort order: {e}', 'err')
+        return True
+
+    def _sort_rows(self, rows):
+        """The ONE display rule shared by board and list."""
+        return sort_rows(rows, self.sort_order())
 
     # ── Work queue (WP-ROBUST) ────────────────────────────────
 
@@ -1290,6 +1333,10 @@ class Backend:
             'has_result': has_tri or has_json,
             'entries': len(tga),
             'created': created,
+            # The request arrival itself - the ONE time display sorting uses.
+            # Without it the enriched rows only had the formatted 'created'
+            # string and the date sort fell back to the upload id (DIT-287).
+            'upload_create_time': str(up.get('upload_create_time') or ''),
             'files': fnames,
             # Antragsteller-Kommentar aus dem Entry (read-only im Detail-Panel).
             'comments': str(ed.get('comments') or ''),
@@ -1324,7 +1371,10 @@ class Backend:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 results = list(pool.map(self._enrich_upload, uploads))
             rows = [r for r in results if r]
-            self.uploads = rows
+            # self.uploads is the display order: newest request first unless the
+            # operator chose oldest. Keeping it sorted here also makes the raw
+            # backend state (not just the widgets) follow one rule.
+            self.uploads = self._sort_rows(rows)
             # Drop slot assignments whose upload no longer exists. They are left
             # behind by deleted uploads, failed test runs or a different server,
             # and they are invisible: there is no card to release the slot on, so
@@ -1334,7 +1384,7 @@ class Backend:
             self.prune_orphan_slots({r['upload_id'] for r in rows})
             self.refreshing = False
             self.log(f'Refresh: {len(rows)} TGA upload(s)', 'ok')
-            return rows
+            return self.uploads
         except NomadApiError as e:
             self.refreshing = False
             self.log(f'Refresh failed: {e}', 'err')
@@ -1788,7 +1838,9 @@ class Backend:
                     d = _json.load(f)
                 sname = ((d.get('Sample') or {}).get('Name') or '').strip()
                 if sname:
-                    for r in self.uploads:
+                    # Registration order, not display order: a sample-name
+                    # match must not depend on the board's newest/oldest sort.
+                    for r in by_registration(self.uploads):
                         if r.get('sample') and sname.lower() in str(r['sample']).lower():
                             return r['upload_id']
             except Exception:
