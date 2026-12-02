@@ -299,6 +299,10 @@ def main():
                           'Measured entries shown', 'Poll interval',
                           'Reserved for internal use'):
                 check(f'Setting "{label}" sichtbar', label.lower() in sb.lower())
+            # DIT-288: the second folder button lives next to the TPRC field.
+            check('Ordner-Knopf neben dem TPRC-Feld',
+                  page.locator('button.tga-open-folder-settings-btn').count() == 1,
+                  page.locator('button.tga-open-folder-settings-btn').count())
             check('Settings haben einen Speichern-Knopf',
                   page.locator('button:has-text("Save"), button:has-text("SAVE")').count() >= 1)
 
@@ -330,6 +334,40 @@ def main():
             toast = page.evaluate("""() => [...document.querySelectorAll('.q-notification')]
                 .map(e => e.innerText.trim())""")
             check('Klick zeigt die Refresh-Meldung mit Anzahl', got, toast[-2:])
+
+        print('== Open TPRC folder ==')
+        # DIT-288: the folder button sits in the tab toolbar next to refresh
+        # (the same one is beside the TPRC field in Settings). Whether Explorer
+        # itself opens cannot be asserted in a headless browser - so prove the
+        # button + tooltip and that a click raises no error toast.
+        folder_btn = page.locator('button.tga-open-folder-btn')
+        check('Ordner-Knopf in der Tab-Leiste', folder_btn.count() == 1,
+              folder_btn.count())
+        if folder_btn.count():
+            tip = page.evaluate("""() => {
+                const b = document.querySelector('button.tga-open-folder-btn');
+                if (!b) return '';
+                const t = b.querySelector('.q-tooltip');
+                return t ? t.innerText.trim() : '';
+            }""")
+            check('Ordner-Knopf traegt den richtigen Tooltip',
+                  bool(re.search(r'folder|ordner', tip, re.I)), repr(tip))
+            refresh_btn = page.locator('button.tga-refresh-btn')
+            if refresh_btn.count():
+                fb = folder_btn.first.bounding_box()
+                rb = refresh_btn.first.bounding_box()
+                check('Ordner-Knopf sitzt in derselben Reihe wie Refresh',
+                      bool(fb and rb and abs(fb['y'] - rb['y']) <= 4),
+                      f"folder y={fb['y'] if fb else None} "
+                      f"refresh y={rb['y'] if rb else None}")
+            folder_btn.first.click()
+            page.wait_for_timeout(1200)
+            errors = page.evaluate("""() => [...document.querySelectorAll('.q-notification')]
+                .filter(e => /negative|warning/i.test(e.className || '')
+                             || /could not|konnte nicht|failed|fehlgeschlagen|error|fehler/i
+                                 .test(e.innerText))
+                .map(e => e.innerText.trim())""")
+            check('Ordner-Knopf loest keine Fehlermeldung aus', not errors, errors)
 
         print('== Pan-Download (.tseq) ==')
         board = page.locator('.q-tab:has-text("BOARD")')

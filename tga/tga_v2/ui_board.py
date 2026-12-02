@@ -49,6 +49,19 @@ def build_refresh_button(on_click, count: int):
     return btn, tip
 
 
+def build_open_folder_button(on_click, classes='tga-open-folder-btn'):
+    """Open the configured TPRC folder in Explorer (DIT-288).
+
+    Icon-only so it fits in the tab toolbar next to refresh and beside the
+    folder field in Settings. The tooltip carries the label.
+    """
+    with ui.button(icon='folder_open', on_click=on_click) \
+            .props('flat dense round') \
+            .classes(classes) as btn:
+        ui.tooltip(_('open_folder'))
+    return btn
+
+
 # ── Reihenfolge / Spalteninhalt ───────────────────────────────
 
 def column_rows(backend: Backend, status: str):

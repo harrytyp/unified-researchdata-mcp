@@ -63,6 +63,11 @@ ACTIONS = [
 for label, key in ACTIONS:
     check(f'Button {label}', has(main, key))
 
+# DIT-288: toolbar + Settings both use the shared folder button.
+check('Button TPRC-Ordner oeffnen (Toolbar + Settings)',
+      has(main, 'build_open_folder_button') and has(board, 'build_open_folder_button')
+      and has(board, 'folder_open'))
+
 print('\n== 4. Operator-Anmeldung ==')
 check('Anmelde-Tor vorhanden', has(main, 'build_operator_gate'))
 check('Abmelden in der Toolbar',
