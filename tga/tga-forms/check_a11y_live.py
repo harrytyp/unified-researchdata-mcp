@@ -14,7 +14,16 @@ Prueft am gerenderten DOM, was das Formular jetzt anders macht:
 Nichts wird abgeschickt: nach dem Klick auf "Create measurement request" bricht
 validate() ab, es entsteht kein NOMAD-Eintrag.
 
+Lokal starten (Port und Umgebung wie unten), danach das Skript:
+
+    set PORT=8091
+    set TGA_CONFIG_DIR=%TEMP%\tga-config
+    python app.py
     python check_a11y_live.py [url]
+
+Das Skript liest den NOMAD-Session-Token aus %TEMP%\form_token.txt und setzt ihn
+als Authorization-Cookie. Ohne gueltigen Token bleibt die Seite am Login-Gate
+stehen; die App selbst braucht fuer den reinen Formulartest keine NOMAD-API.
 """
 import os
 import sys
@@ -128,6 +137,56 @@ def main():
               len(state['summary']) >= 3, state['summary'])
         check('Fokus steht auf einem fehlerhaften Feld', state['focusInvalid'],
               state['focusTag'])
+
+        def checkbox_state(fragment):
+            return page.evaluate("""(fragment) => {
+                const cb = [...document.querySelectorAll('.q-checkbox')]
+                    .find(e => e.innerText.includes(fragment));
+                if (!cb) return null;
+                const input = cb.querySelector('input[type=checkbox]');
+                return {
+                    label: cb.innerText.trim().slice(0, 120),
+                    checked: cb.getAttribute('aria-checked') === 'true'
+                             || !!(input && input.checked),
+                    invalid: cb.getAttribute('aria-invalid') === 'true'
+                             || !!cb.querySelector('[aria-invalid="true"]'),
+                };
+            }""", fragment)
+
+        print('== DIT-293: Destruktivitaet und Probe zurueck ==')
+        destructive = checkbox_state('destructive to my sample')
+        check('Pflicht-Checkbox Destruktivitaet existiert', bool(destructive),
+              destructive)
+        check('ihr Fehler steht in der einen Live-Region',
+              any('destructive' in e.lower() for e in state['summary']),
+              state['summary'])
+        check('sie ist ohne Haken aria-invalid',
+              bool(destructive and destructive['invalid']), destructive)
+        page.locator('.q-checkbox', has_text='destructive to my sample').first.click()
+        page.wait_for_timeout(1200)
+        destructive_after = checkbox_state('destructive to my sample')
+        summary_after = page.evaluate(
+            """() => [...document.querySelectorAll('.tga-errors-item')]
+                     .map(e => e.innerText.trim())""")
+        check('Haken entfernt ihren Fehler aus der Live-Region',
+              not any('destructive' in e.lower() for e in summary_after),
+              summary_after)
+        check('Haken entfernt aria-invalid',
+              bool(destructive_after and not destructive_after['invalid']),
+              destructive_after)
+
+        reuse = checkbox_state('use the sample afterwards')
+        check('optionale Checkbox "Probe zurueck" existiert', bool(reuse), reuse)
+        body_before_reuse = page.inner_text('body')
+        check('Warnung ist ohne Haken nicht sichtbar',
+              'high final temperature' not in body_before_reuse)
+        page.locator('.q-checkbox', has_text='use the sample afterwards').first.click()
+        page.wait_for_timeout(1000)
+        body_after_reuse = page.inner_text('body')
+        check('Warnung erscheint beim Anhaken',
+              'high final temperature' in body_after_reuse
+              and 'only cools down' in body_after_reuse,
+              body_after_reuse[-220:].replace('\n', ' | '))
 
         print('== Fehler verschwinden, sobald korrigiert ==')
         page.evaluate("""() => {

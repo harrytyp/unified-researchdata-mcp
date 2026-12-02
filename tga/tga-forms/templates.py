@@ -211,7 +211,10 @@ def from_nomad_entry(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     form: Dict[str, Any] = {}
     for key in ("crucible_type", "gas_atmosphere",
                 "procedure_name", "comments",
-                "metallic", "ms_coupling"):
+                "metallic", "ms_coupling",
+                # DIT-293: the flags are part of the request, so an imported
+                # request carries them back into the form with the rest.
+                "destructive_ack", "sample_reusable"):
         if data.get(key) not in (None, ""):
             form[key] = data[key]
     segments = []

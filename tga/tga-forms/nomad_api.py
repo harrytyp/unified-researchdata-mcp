@@ -479,6 +479,11 @@ def build_archive(form: Dict[str, Any]) -> Dict[str, Any]:
     # werden will. Ohne Haken steht das ausdruecklich als False im Eintrag,
     # damit die Benachrichtigungen es unterscheiden koennen.
     data['notify_requester'] = bool(form.get('notify_requester'))
+    # DIT-293: keep the destructive confirmation and the separate wish to get
+    # the sample back with the request, so the operator can see both without
+    # reading the requester's form.
+    data['destructive_ack'] = bool(form.get('destructive_ack'))
+    data['sample_reusable'] = bool(form.get('sample_reusable'))
     if segments:
         data['temperature_segments'] = segments
     return {'data': data}

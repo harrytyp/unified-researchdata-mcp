@@ -279,6 +279,17 @@ class TgaMeasurement(PlotSection, EntryData):
         type=bool,
         description="Requester agreed to be informed about this request by email",
         a_eln=ELNAnnotation(component="BoolEditQuantity"))
+    destructive_ack = Quantity(
+        # DIT-293: a TGA run heats the sample, which can change or destroy it.
+        # The request form requires this confirmation before it can be sent.
+        type=bool,
+        description="Requester confirmed the measurement can be destructive to the sample",
+        a_eln=ELNAnnotation(component="BoolEditQuantity"))
+    sample_reusable = Quantity(
+        # DIT-293: optional and independent of the destructive confirmation.
+        type=bool,
+        description="Requester wants to use the sample again after the measurement",
+        a_eln=ELNAnnotation(component="BoolEditQuantity"))
 
     # ── Method ──
     procedure_name = Quantity(
