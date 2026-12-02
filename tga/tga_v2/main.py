@@ -29,8 +29,7 @@ if '--relaunch' in sys.argv:
 from nicegui import ui, run
 
 from backend import (Backend, DEFAULT_CONFIG, by_registration, STATUS_LABELS,
-                     STATUSES, i18n, save_config, internal_slot_range, internal_slots,
-                     load_config)
+                     STATUSES, i18n, save_config, internal_slot_range, internal_slots)
 from nomad_client import NomadClient, NomadApiError
 import ui_board
 import ui_list
@@ -785,6 +784,23 @@ def build_operator_gate():
                     ui.label(_('op_current_name').format(name=current)) \
                         .classes('text-xs text-grey-6')
 
+    # DIT-282: the sign-in happens in a browser tab, so a page that is already
+    # on screen has to notice it by itself. Poll the ONE "pick up the login"
+    # function; it compares the config file's mtime first, so this 1 Hz timer
+    # does not re-read the file unless the sign-in actually wrote something.
+    def _login_arrived():
+        if not backend.pick_up_operator_login():
+            return
+        timer.cancel()
+        content = ui.context.client.content
+        content.clear()                 # drop the gate
+        with content:
+            build_board_shell()         # same renderer as the first page build
+        ui.notify(_('op_welcome').format(name=backend.current_operator()),
+                  type='positive')
+
+    timer = ui.timer(1.0, _login_arrived)
+
 
 def operator_login_url() -> str:
     """Where the browser has to go: the form page that mints the token."""
@@ -895,8 +911,21 @@ def _build_operator_login_landing():
      if (d.ok) {
        head.className = 'ok';
        head.textContent = 'Signed in as ' + d.name;
-       msg.textContent = '';
-       setTimeout(function () { location.replace('/'); }, 1200);
+       msg.className = '';
+       msg.textContent = 'The operator app is switching to the board…';
+       // The app window polls for this sign-in and rebuilds itself; this tab
+       // only has to get out of the way (DIT-282).
+       setTimeout(function () {
+         window.close();
+         // window.close() is ignored for a tab that was not opened by script
+         // (which is the normal case here). Never leave a dead end.
+         setTimeout(function () {
+           head.textContent = 'Signed in as ' + d.name;
+           msg.className = '';
+           msg.textContent = 'You can close this tab. The operator app already '
+                             + 'shows the board.';
+         }, 400);
+       }, 1200);
      } else {
        head.textContent = 'Sign-in failed';
        msg.textContent = d.reason || 'unknown error';
@@ -1308,20 +1337,25 @@ def index():
     # actually standing at the instrument. Not a security boundary - an audit
     # trail. It sits before the board so nothing is assigned or uploaded
     # anonymously.
-    # Re-read the config before asking: the sign-in writes the account in a
-    # browser tab, i.e. into the FILE, while this process still holds the copy
-    # from its own start. Without the reload the gate would stay up after a
-    # successful sign-in until the app was restarted.
-    try:
-        _fresh = load_config()
-        if _fresh.get('operator_account') != backend.config.get('operator_account')                 or _fresh.get('nomad_pat') != backend.config.get('nomad_pat'):
-            backend.config.update(_fresh)
-    except Exception:
-        pass
+    # DIT-282: the sign-in writes the account in a browser tab (i.e. into the
+    # config FILE). A page that is already open keeps its old in-memory copy,
+    # so pick the login up from disk before deciding what to render. The gate's
+    # own 1 Hz timer calls the same function, which is what makes a running app
+    # switch to the board without a restart.
+    backend.pick_up_operator_login()
     if not backend.current_operator():
         build_operator_gate()
         return
+    build_board_shell()
 
+
+def build_board_shell():
+    """Render the board shell: tabs, detail panel, footer and the timers.
+
+    DIT-282: one renderer for the first page build and for the rebuild after a
+    NOMAD sign-in arrives at the gate. Keeping it in a single function means the
+    board markup cannot drift between the two paths.
+    """
     # Tabs (main area left, detail panel right) — h-screen, no page scroll
     with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
