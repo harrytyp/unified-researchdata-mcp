@@ -1,9 +1,9 @@
 {
-  "version": "1.5.5",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.5/TGA_Operator.exe",
-  "sha256": "17884d8632cad06f790c9182f35e0427f2ea927619a52b99f5cff8bd253b2d58",
-  "size": 42989151,
-  "notes": "Purge-Fluesse kommen jetzt aus den Settings der App und stehen in jeder .tprc (Einzel und Batch): MassFlow/BalanceFlow vor jedem Temperaturschritt. Formular und Server schreiben keine Fluesse mehr. Auto-Download wieder intakt (fehlende _auto_tprc_name zurueck).",
+  "version": "1.5.6",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.6/TGA_Operator.exe",
+  "sha256": "5c767248bb29885aac62da5d099aa738fd473a81c7de7b10e33373b13da80dd2",
+  "size": 41541534,
+  "notes": "NOMAD-Anmeldung greift jetzt sofort - kein Neustart mehr, das Fenster wechselt von selbst zum Board (DIT-282). Kein Windows-Netzwerkdialog mehr: die App hoert nur noch auf 127.0.0.1 (DIT-281). Update-Crash behoben - setuptools fliegt aus dem Paket (DIT-298, 1,4 MB kleiner). TRIOS nennt die Methode jetzt \"Pan 1 - Probe 1\" (DIT-291). Tiegeltyp Platinum HT wird ins .tprc geschrieben (DIT-297). Purge-Fluesse nur am Programmanfang plus Kuehlrampe (DIT-292). Neu: Refresh-Knopf, Ordner-oeffnen, Sign-out in der Toolbar, Sortierung nach Datum, Titelleiste weg, Slots 01-05 intern reserviert.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.5"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.6"
 }
