@@ -179,6 +179,11 @@ def default_form() -> dict:
         # software cannot check), plus the metallic flag that switches the
         # crucible rule and the consultation.
         'rules_ack': False,
+        # DIT-293: TGA heats the sample, so a run can destroy it. The requester
+        # has to confirm that knowingly; wanting the sample back is a separate,
+        # optional wish.
+        'destructive_ack': False,
+        'sample_reusable': False,
         'metallic': False, 'ms_coupling': False, 'consulted': False,
         # where the result should go - prefilled from the NOMAD session
         'requester_email': '',
@@ -495,6 +500,40 @@ def update_ms_warning():
                 ] if form.get('ms_coupling') else [])
 
 
+def update_reuse_warning():
+    """Plain note for the optional "use the sample afterwards" wish.
+
+    No alarm styling: this is not a gate and not a problem with the request,
+    only a consequence of a high final temperature that the requester should
+    know about before submitting.
+    """
+    box = rules_refs.get('reuse_warn')
+    if box is None:
+        return
+    box.clear()
+    if get_form().get('sample_reusable'):
+        with box:
+            ui.label('A high final temperature is a problem for this, because the '
+                     'program then only cools down.').classes('tga-hint')
+
+
+def on_sample_reuse_change(value):
+    get_form()['sample_reusable'] = bool(value)
+    update_reuse_warning()
+
+
+def on_destructive_change(value):
+    """Update the confirmation and keep an already-shown error list honest.
+
+    Ticking the box while the summary from a failed submit is on screen must
+    remove its line there too, without moving focus away from the checkbox.
+    """
+    get_form()['destructive_ack'] = bool(value)
+    show_field_error('destructive_ack', '')
+    if rules_refs.get('errors_active'):
+        announce_errors([message for _, message in validate()], focus=False)
+
+
 def on_metallic_change(value):
     """Metallic sample: request only. Warn, keep the consultation gate."""
     get_form()['metallic'] = bool(value)
@@ -683,7 +722,8 @@ def show_field_error(field: str, message: str):
     # NiceGUI's internal id (c130), which points at nothing in the page.
     err_id = f'tga-{field}-error'
     hint_id = {'sample_name': 'tga-name-hint',
-               'requester_email': 'tga-email-hint'}.get(field)
+               'requester_email': 'tga-email-hint',
+               'destructive_ack': 'tga-destructive-hint'}.get(field)
     if ref is not None:
         try:
             ref.set_text(message)
@@ -710,12 +750,16 @@ def show_field_error(field: str, message: str):
             pass
 
 
-def announce_errors(errs: list):
+def announce_errors(errs: list, focus: bool = True):
     """Announce the whole error list once, politely, and route focus.
 
     One role=status region for the page instead of one toast per problem: the
     operator (and a screen reader) gets the complete list in reading order.
+    focus=False is for refreshing an already-visible list while the user is
+    correcting a field (ticking the destructive confirmation) - it must not
+    pull focus back to the first remaining problem.
     """
+    rules_refs['errors_active'] = bool(errs)
     box = rules_refs.get('error_summary')
     if box is not None:
         try:
@@ -732,13 +776,19 @@ def announce_errors(errs: list):
                                 ui.label(f'· {e}').classes('tga-errors-item')
         except Exception:
             pass
+    if not focus:
+        return
     try:
         # Native validation moves focus to the first invalid control by itself;
-        # this form validates in Python, so it has to move it.
+        # this form validates in Python, so it has to move it. A checkbox puts
+        # its real control on the role=checkbox element (the native <input> is
+        # hidden), so do not focus that hidden input.
         ui.run_javascript(
             "setTimeout(() => {"
             "  const el = document.querySelector('[aria-invalid=\"true\"]');"
-            "  if (el) { const i = el.querySelector('input,textarea,select') || el;"
+            "  if (el) { const i = el.matches('input,textarea,select') ? el"
+            "             : (el.querySelector('input:not(.q-checkbox__native),"
+            "                               textarea,select') || el);"
             "             i.focus({preventScroll: false}); }"
             "}, 60);")
     except Exception:
@@ -768,6 +818,10 @@ def validate() -> list:
     if not form.get('rules_ack'):
         errs.append(('rules_ack',
                      'Please confirm that your sample fulfils the sample requirements.'))
+    if not form.get('destructive_ack'):
+        errs.append(('destructive_ack',
+                     'Please confirm that this measurement can be destructive to '
+                     'your sample.'))
     reasons = consultation_reasons()
     if reasons and not form.get('consulted'):
         errs.append(('consulted',
@@ -856,10 +910,10 @@ async def submit():
         # Clear the previous round, then show every problem once: per-field
         # messages (visual + aria-invalid) and a single live region for the
         # whole list, with focus moved to the first invalid control.
-        for field in ('sample_name', 'requester_email'):
+        for field in ('sample_name', 'requester_email', 'destructive_ack'):
             show_field_error(field, '')
         for field, message in errs:
-            if field in ('sample_name', 'requester_email'):
+            if field in ('sample_name', 'requester_email', 'destructive_ack'):
                 show_field_error(field, message)
         # the required sample-rules checkbox has to be *visible* as the
         # culprit, not just a toast that fades away
@@ -1027,6 +1081,7 @@ def template_apply(tpl: dict, refresh_ui=None):
     update_consult_box()
     update_metal_warning()
     update_ms_warning()
+    update_reuse_warning()
     # Notify BEFORE the gallery redraws: redraw() deletes the chip whose click
     # handler is running, and every UI call after that raises "The parent
     # element this slot belongs to has been deleted" - the template then applies
@@ -1309,6 +1364,9 @@ def index(request: Request):
                         .classes('w-full')
                     # Associate the visible heading with the control (label for=id).
                     name_lbl.props(f'for={name_in.html_id}')
+                    # show_field_error() needs the control, not only its error
+                    # slot, or the sample name never gets aria-invalid.
+                    unit_refs['sample_name'] = name_in
                     unit_refs['sample_name_error'] = ui.label('').classes(
                         'tga-field-error').props('id=tga-name-error')
                     unit_refs['name_hint'] = ui.label(
@@ -1336,6 +1394,24 @@ def index(request: Request):
                 ui.label('If it does not, or you are unsure, clarify it with the lab by '
                          'email first - the form asks for that above the submit button.')\
                     .classes('tga-hint')
+                # Pflichtfeld: heating can change or consume the sample, so the
+                # requester has to confirm that knowingly. Same field-error path
+                # as the text inputs (inline message, aria-invalid, live region).
+                unit_refs['destructive_ack'] = ui.checkbox(
+                    'I confirm this measurement can be destructive to my sample. *',
+                    value=get_form()['destructive_ack'],
+                    on_change=lambda e: on_destructive_change(e.value)) \
+                    .props('dense aria-describedby=tga-destructive-hint')
+                ui.label('Required. A TGA run heats the sample, which can change or '
+                         'destroy it.').classes('tga-hint').props('id=tga-destructive-hint')
+                unit_refs['destructive_ack_error'] = ui.label('').classes(
+                    'tga-field-error').props('id=tga-destructive_ack-error')
+                # Optional and independent of the confirmation above.
+                ui.checkbox('I want to use the sample afterwards.',
+                            value=get_form()['sample_reusable'],
+                            on_change=lambda e: on_sample_reuse_change(e.value)) \
+                    .props('dense')
+                rules_refs['reuse_warn'] = ui.column().classes('w-full')
                 ui.checkbox('Metallic sample (only on request - the lab confirms it '
                             'first).',
                             value=get_form()['metallic'],
@@ -1493,6 +1569,7 @@ def index(request: Request):
         update_runtime_label()
         update_metal_warning()
         update_ms_warning()
+        update_reuse_warning()
         update_consult_box()
         # the email sits in the login token; read it once the page exists
         ui.timer(0.6, prefill_session_fields, once=True)
