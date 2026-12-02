@@ -92,6 +92,9 @@ def usable(feed: dict) -> bool:
 
 
 # ── network ───────────────────────────────────────────────────
+# DIT-281: everything below is outbound only (urllib opens a client connection
+# over HTTPS). The updater never binds a socket or starts a listener, so it can
+# not trigger the Windows Firewall prompt.
 
 def fetch_feed(url=None, timeout=10) -> dict:
     """Read the release feed. Raises nothing the caller has to handle."""

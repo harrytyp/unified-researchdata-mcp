@@ -1605,6 +1605,11 @@ def _clean_stale_bundles(max_age_hours: float = 24) -> int:
     return removed
 
 
+def _server_port() -> int:
+    """The HTTP port, from TGA_PORT or the default."""
+    return int(os.environ.get('TGA_PORT', '8080'))
+
+
 def _warmup_server():
     """Pay the one-time Python import cost (fastapi/uvicorn/pydantic load on
     the FIRST http request) before the user opens the window. A GET to a
@@ -1616,7 +1621,10 @@ def _warmup_server():
     def _hit():
         _t.sleep(2.5)  # give ui.run time to bind the port
         try:
-            urllib.request.urlopen('http://127.0.0.1:8080/logo.png', timeout=10)
+            # DIT-281: use the configured port. This used to be hard-coded to
+            # 8080, so the warm-up missed the server whenever TGA_PORT differed.
+            urllib.request.urlopen(f'http://127.0.0.1:{_server_port()}/logo.png',
+                                   timeout=10)
         except Exception:
             pass  # warmup is best-effort
     threading.Thread(target=_hit, daemon=True).start()
@@ -1661,6 +1669,12 @@ if __name__ in {'__main__', '__mp_main__'}:
            if (Path(__file__).parent / 'tga.png').is_file() else None,
            dark=backend.config.get('dark_mode', False),
            native=native,
-           port=int(os.environ.get('TGA_PORT', '8080')),
-           host=os.environ.get('TGA_HOST', '0.0.0.0'),
+           port=_server_port(),
+           # DIT-281: listen on loopback only. Binding to 0.0.0.0 makes Windows
+           # Firewall intercept the process and ask for network access on every
+           # start; nothing here needs to be reachable from another machine - the
+           # operator works at the instrument's own PC and the NOMAD sign-in hands
+           # the token to 127.0.0.1. TGA_HOST remains an explicit escape hatch:
+           # if somebody sets it, that value is honoured.
+           host=os.environ.get('TGA_HOST', '127.0.0.1'),
            reload=False)
