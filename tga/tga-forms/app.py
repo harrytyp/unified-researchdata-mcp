@@ -7,6 +7,8 @@ TgaMeasurement entries (upload + process_now -> .tprc) through the internal API.
 Design: Linear-inspired (Inter, indigo accent, luminance surfaces), English,
 dark/light toggle persisted per browser session.
 """
+import base64
+import html
 import os
 import re
 import urllib.parse
@@ -17,6 +19,7 @@ from starlette.requests import Request
 
 from session_email import email_from_token
 
+import instructions as instructions_mod
 import nomad_api
 from segments_check import preflight_segments
 import templates as templates_mod
@@ -1246,6 +1249,169 @@ def build_template_gallery(user: dict | None, render_form=None):
         redraw()
 
 
+# ── Instruction photos (DIT-285) ────────────────────────────────────────────
+
+def _instruction_photo_src(photo: dict) -> str:
+    """Inline the stored photo so the page needs no extra file route."""
+    try:
+        data = instructions_mod.read_photo_file(photo)
+    except Exception:
+        return ''
+    if not data:
+        return ''
+    encoded = base64.b64encode(data).decode('ascii')
+    return f'data:{instructions_mod.mime_for(photo)};base64,{encoded}'
+
+
+def build_instruction_photos(user: dict | None):
+    """The lab's instruction photos, with edit controls for administrators.
+
+    Requesters only see the photos and their captions. The upload, caption and
+    delete controls use the same permission check as the admin page
+    (``instructions.can_edit`` -> ``settings.is_admin``). A fresh install has
+    neither photos nor an index; then the panel is hidden for requesters and
+    shows the empty upload state for administrators.
+    """
+    editing = instructions_mod.can_edit(user)
+    try:
+        any_photos = any(instructions_mod.list_photos(item['id'])
+                         for item in instructions_mod.INSTRUCTIONS)
+    except Exception:
+        any_photos = False
+    if not editing and not any_photos:
+        return
+
+    with ui.element('div').classes('tga-panel'):
+        with ui.row().classes('items-start gap-3 w-full'):
+            ui.icon('photo_library', color=ACCENT).classes('tga-section-icon')
+            with ui.column().classes('gap-0 flex-1'):
+                ui.label('Lab instructions').classes('tga-section-title')
+                ui.label('Photos the lab attached to its instructions: sample '
+                         'preparation, crucible handling and pan placement.')\
+                    .classes('tga-section-sub')
+
+        for item in instructions_mod.INSTRUCTIONS:
+            iid, title = item['id'], item['title']
+            photos = instructions_mod.list_photos(iid)
+            if not editing and not photos:
+                continue
+            with ui.column().classes('tga-instruction-block w-full'):
+                ui.label(title).classes('tga-instruction-title')
+                box = ui.column().classes('tga-instruction-photos w-full')
+
+                def draw(instruction_id=iid, photo_box=box, heading=title):
+                    photo_box.clear()
+                    current = instructions_mod.list_photos(instruction_id)
+                    with photo_box:
+                        if not current:
+                            ui.label('No photos attached yet.').classes('tga-hint')
+                        for photo in current:
+                            src = _instruction_photo_src(photo)
+                            caption = (photo.get('caption') or '').strip()
+                            alt = caption or heading
+
+                            def move(photo_id, delta):
+                                ids = [p['id'] for p in
+                                       instructions_mod.list_photos(instruction_id)]
+                                try:
+                                    at = ids.index(photo_id)
+                                except ValueError:
+                                    return
+                                new_at = at + delta
+                                if 0 <= new_at < len(ids):
+                                    ids[at], ids[new_at] = ids[new_at], ids[at]
+                                    instructions_mod.reorder_photos(instruction_id, ids)
+                                    draw()
+
+                            def remove(photo_id):
+                                instructions_mod.delete_photo(instruction_id, photo_id)
+                                draw()
+
+                            with ui.element('div').classes('tga-instruction-card'):
+                                if src:
+                                    # A real <img> with the caption as alt text.
+                                    # A broken file is marked but never stops the
+                                    # rest of the form from rendering.
+                                    ui.html(
+                                        '<img class="tga-instruction-thumb" '
+                                        f'src="{src}" '
+                                        f'alt="{html.escape(alt, quote=True)}" '
+                                        'loading="lazy" '
+                                        'onerror="this.classList.add('
+                                        "'tga-photo-broken');"
+                                        "this.alt='Photo could not be loaded';\">")
+                                else:
+                                    with ui.column().classes('tga-instruction-thumb '
+                                                             'tga-photo-broken'):
+                                        ui.icon('broken_image').classes('text-3xl')
+                                with ui.column().classes('tga-instruction-meta'):
+                                    if editing:
+                                        ui.input('Caption', value=caption,
+                                                 on_change=lambda e, p=photo:
+                                                 instructions_mod.update_photo(
+                                                     instruction_id, p['id'],
+                                                     caption=e.value)) \
+                                            .props('outlined dense').classes('w-full')
+                                    elif caption:
+                                        ui.label(caption).classes(
+                                            'tga-instruction-caption')
+                                    if editing:
+                                        with ui.row().classes('items-center gap-1'):
+                                            ui.button('', icon='arrow_back',
+                                                      on_click=lambda p=photo:
+                                                      move(p['id'], -1)) \
+                                                .props('flat dense round size=sm '
+                                                       'color=grey-6') \
+                                                .tooltip('Move photo left')
+                                            ui.button('', icon='arrow_forward',
+                                                      on_click=lambda p=photo:
+                                                      move(p['id'], 1)) \
+                                                .props('flat dense round size=sm '
+                                                       'color=grey-6') \
+                                                .tooltip('Move photo right')
+                                            ui.button('', icon='delete_outline',
+                                                      on_click=lambda p=photo:
+                                                      remove(p['id'])) \
+                                                .props('flat dense round size=sm '
+                                                       'color=grey-6') \
+                                                .tooltip('Delete this photo')
+
+                draw()
+
+                if editing:
+                    with ui.column().classes('tga-instruction-upload w-full'):
+                        caption_input = ui.input('Caption for the new photo') \
+                            .props('outlined dense').classes('w-full')
+
+                        async def upload(event, instruction_id=iid,
+                                         cap=caption_input, redraw=draw):
+                            try:
+                                data = await event.file.read()
+                                instructions_mod.save_photo(
+                                    instruction_id, data,
+                                    filename=getattr(event.file, 'name', ''),
+                                    caption=cap.value or '')
+                            except ValueError as exc:
+                                ui.notify(str(exc), type='negative')
+                            except Exception as exc:
+                                ui.notify(f'Photo could not be saved: {exc}',
+                                          type='negative')
+                            else:
+                                try:
+                                    cap.value = ''
+                                except Exception:
+                                    pass
+                                ui.notify('Photo added', type='positive')
+                                redraw()
+
+                        ui.upload(
+                            label='Add photo (PNG, JPG or WebP, max 5 MB)',
+                            on_upload=upload, auto_upload=True,
+                            max_file_size=instructions_mod.MAX_PHOTO_BYTES) \
+                            .props('accept=image/png,image/jpeg,image/webp') \
+                            .classes('w-full')
+
+
 # ── Dark mode (element created per page build; never cache across clients) ──
 
 
@@ -1417,6 +1583,10 @@ def index(request: Request):
                             value=get_form()['metallic'],
                             on_change=lambda e: on_metallic_change(e.value))
                 rules_refs['metal_warn'] = ui.column().classes('w-full')
+
+        # Photos for the lab's own instructions (sample prep, crucible, pan).
+        # Operators edit them; a requester only sees them.
+        build_instruction_photos(user)
 
         # 2. Atmosphere
         with ui.element('div').classes('tga-panel'):

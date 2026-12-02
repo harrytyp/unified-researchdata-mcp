@@ -203,6 +203,46 @@ body.body--light .tga-rules-warn { color: #b91c1c !important; }
 .tga-hint { font-size: 0.72rem; line-height: 1.3; color: #8a8f98; }
 body.body--light .tga-hint { color: #6b7280; }
 
+/* ── Instruction photos (DIT-285) ── */
+.tga-instruction-block {
+    width: 100%; margin-top: 0.5rem; padding-top: 0.55rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+.tga-instruction-title {
+    font-size: 0.84rem; font-weight: 600; color: #cbd5e1;
+}
+body.body--light .tga-instruction-title { color: #334155; }
+.tga-instruction-photos {
+    flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 0.75rem;
+    width: 100%;
+}
+.tga-instruction-card {
+    display: flex; flex-direction: column; gap: 0.4rem;
+    width: 11.5rem; padding: 0.5rem;
+    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 9px;
+    background: rgba(148, 163, 184, 0.05);
+}
+body.body--light .tga-instruction-card {
+    border-color: #e2e8f0; background: #fafbfc;
+}
+.tga-instruction-thumb {
+    width: 100%; height: 7rem; object-fit: cover; display: block;
+    border-radius: 6px; background: rgba(148, 163, 184, 0.12);
+}
+.tga-instruction-card .q-img { width: 100%; height: 7rem; border-radius: 6px; }
+.tga-instruction-meta { width: 100%; gap: 0.2rem; }
+.tga-instruction-caption {
+    font-size: 0.76rem; line-height: 1.35; color: #cbd5e1;
+}
+body.body--light .tga-instruction-caption { color: #334155; }
+.tga-instruction-upload {
+    width: 100%; margin-top: 0.5rem; padding-top: 0.5rem;
+    border-top: 1px dashed rgba(148, 163, 184, 0.25);
+}
+/* A photo that cannot be loaded keeps its card and alt text instead of
+   breaking the layout or the rest of the form. */
+.tga-photo-broken { opacity: 0.35; }
+
 /* ── Validation feedback ──
    A message under its own field plus one summary for the page. Both carry a
    non-colour cue (icon + wording) because colour alone is not perceivable to
