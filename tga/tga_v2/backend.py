@@ -776,6 +776,12 @@ class Backend:
                 'procedure_name': r.get('procedure') or '',
                 'gas_atmosphere': flows.get('gas') or 'Nitrogen',
                 'slot': self.slot_for(uid),
+                # DIT-297: the pan type and the signed-in operator go into the
+                # record itself. The row defaults the pan to Platinum HT (the
+                # lab standard); an Alumina request is passed through and the
+                # builder leaves the pan field untouched (no measured marker).
+                'crucible_type': r.get('crucible_type') or 'Platinum HT',
+                'operator_name': self.current_operator() or '',
                 'segments': r.get('segments') or [],
                 'flows': flows,
             })
@@ -1347,6 +1353,11 @@ class Backend:
             # nowhere the operator actually looks while working.
             'metallic': bool(ed.get('metallic')),
             'ms_coupling': bool(ed.get('ms_coupling')),
+            # DIT-297: the pan type the request asks for. Platinum HT is the
+            # lab's standard pan; the form writes Alumina for metallic samples.
+            # Carried in the row so export_batch_tseq can put it in the record.
+            'crucible_type': str(ed.get('crucible_type') or 'Platinum HT'),
+            'operator_name': self.current_operator() or '',
         }
         if (has_tri or has_json) and self.manual_status(uid) is None \
                 and self.config.get('auto_mark_measured', True):

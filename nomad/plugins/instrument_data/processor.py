@@ -1153,10 +1153,16 @@ def _generate_tprc_from_entry(entry: Any, archive: Any, logger: Any) -> None:
 
     # Pull values from the entry (all optional)
     sample_name = None
+    operator_name = None
     if getattr(entry, "sample", None) is not None:
         sample_name = getattr(entry.sample, "sample_name", None)
+        operator_name = getattr(entry.sample, "operator", None)
     procedure_name = getattr(entry, "procedure_name", None)
     gas = getattr(entry, "gas_atmosphere", None)
+    # DIT-297: the pan type is part of the procedure, not a display field.
+    # Platinum HT is the lab's standard pan on the TGA550; an explicit
+    # crucible on the entry (e.g. Alumina for a metallic sample) wins.
+    crucible_type = getattr(entry, "crucible_type", None) or "Platinum HT"
 
     # The upload this .tprc is generated for. The TgaMeasurement entry lives in
     # the upload that the request created, so this is the same id the requester
@@ -1230,7 +1236,10 @@ def _generate_tprc_from_entry(entry: Any, archive: Any, logger: Any) -> None:
         "sample_name": _tprc_sample_name(upload_id, sample_name),
         "procedure_name": procedure_name or "TGA procedure",
         "gas_atmosphere": gas_map.get(gas, gas) if gas else "Nitrogen",
+        "crucible_type": crucible_type,
     }
+    if operator_name:
+        params["operator_name"] = str(operator_name)
     # Die Purge-Fluesse kommen NICHT hier hinein. Es gibt genau einen Ort
     # dafuer: die Settings der Bediener-App. Sie setzt das MassFlow/BalanceFlow-
     # Paar beim Export in den TRIOS-Ordner ein (tprc_builder.apply_flows) - fuer
