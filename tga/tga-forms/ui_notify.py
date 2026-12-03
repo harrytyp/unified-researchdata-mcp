@@ -33,6 +33,7 @@ from fastapi.responses import Response
 from nicegui import app as nicegui_app
 from nicegui import ui
 
+from notify import dropoff as dropoff_mod
 from notify import elabftw as elabftw_mod
 from notify import eln_export, entry_data, events, mailer
 from notify import settings as settings_mod
@@ -603,6 +604,7 @@ def _export_context(row: Dict[str, Any], summary: Dict[str, Any]) -> Dict[str, A
         "results": summary["results"],
         "contacts": settings.get("recipients", {}).get("lab_contacts", {}),
         "drop_off": settings.get("recipients", {}).get("drop_off", ""),
+        "dropoff_photos": [p["name"] for p in dropoff_mod.list_photos()],
         "dtg_window": window,
         "dtg_delta": delta,
         "exported_at": time.strftime("%Y-%m-%d %H:%M"),
@@ -648,11 +650,26 @@ def request_context(upload_id: str, archive: Dict[str, Any], requester: Optional
         "upload_url": _gui_url(upload_id),
         "requests_url": requests_url(),
         "drop_off": settings.get("recipients", {}).get("drop_off", ""),
+        "dropoff_photos": [p["name"] for p in dropoff_mod.list_photos()],
         "contacts": settings.get("recipients", {}).get("lab_contacts", {}),
         "consultation": list(consultation or []),
         "parameters": entry_data.parameters(fields),
         "results": {},
     }
+
+
+def _dropoff_attachments() -> List:
+    """The lab's hand-in photos as (filename, bytes) for the mail.
+
+    Read at send time so a photo deleted in the meantime is simply missing
+    instead of breaking the notification company-wide.
+    """
+    out = []
+    for name in dropoff_mod.list_photos():
+        data = dropoff_mod.read(name["name"])
+        if data:
+            out.append((name["name"], data))
+    return out
 
 
 def notify_new_request(upload_id: str, archive: Dict[str, Any],
@@ -670,9 +687,15 @@ def notify_new_request(upload_id: str, archive: Dict[str, Any],
         return [{"event": "request", "status": "context-error", "detail": str(error),
                  "recipients": []}]
     reports = []
+    # The hand-in photos go to the requester with the confirmation: that is the
+    # moment they need to know how the sample must look. The operator mail
+    # carries the request details, not the lab's own instructions.
+    attachments = _dropoff_attachments()
     for event in ("request_created_operator", "request_created_user"):
         try:
-            reports.append(events.notify(event, ctx))
+            reports.append(events.notify(
+                event, ctx,
+                attachments=attachments if event == "request_created_user" else None))
         except Exception as error:                 # noqa: BLE001
             log.exception("notification %s failed", event)
             reports.append({"event": event, "status": "error", "detail": str(error),
@@ -1159,6 +1182,7 @@ def _recipient_panel(state: Dict[str, Any]) -> None:
                                 value=contacts.get("consultation", "")).classes("w-full")
         drop_off = ui.textarea("Drop-off address (shown in the request mail)",
                                value=recipients.get("drop_off", "")).classes("w-full")
+        _dropoff_photos_panel()
 
         def save_recipients() -> None:
             _save(state, {"recipients": {
@@ -1170,6 +1194,78 @@ def _recipient_panel(state: Dict[str, Any]) -> None:
             }})
 
         ui.button("Save", icon="save", on_click=save_recipients).props("unelevated")
+
+
+def _dropoff_photos_panel() -> None:
+    """Photos an operator attaches to the drop-off instructions.
+
+    Deliberately operator-only: the requester never uploads anything here. The
+    lab photographs what the hand-in should look like, and every requester sees
+    those photos next to the address - in the form, in the confirmation mail and
+    in the request page.
+    """
+    with ui.column().classes("w-full gap-2 q-mt-sm"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("photo_camera", color=_accent()).classes("text-xl")
+            ui.label("Drop-off instructions - photos").classes("font-medium")
+        ui.label("Shown to the requester next to the drop-off address and sent "
+                 "with the request confirmation. JPEG, PNG, GIF or WebP, "
+                 f"max {dropoff_mod.MAX_BYTES // 1024 // 1024} MB, "
+                 f"up to {dropoff_mod.MAX_PHOTOS} photos.") \
+            .classes("text-xs text-grey-7")
+
+        gallery = ui.row().classes("gap-3 flex-wrap")
+
+        def draw() -> None:
+            gallery.clear()
+            photos = dropoff_mod.list_photos()
+            with gallery:
+                if not photos:
+                    ui.label("No photos yet.").classes("text-xs text-grey-6")
+                for photo in photos:
+                    with ui.card().classes("q-pa-xs").style("width:190px"):
+                        ui.image(dropoff_mod.as_data_uri(photo["name"])) \
+                            .classes("w-full rounded").style("height:120px;object-fit:cover")
+                        ui.label(photo["name"]).classes("text-xs ellipsis")
+                        ui.label(f"{photo['size'] / 1024:.0f} KB")\
+                            .classes("text-xs text-grey-6")
+
+                        def make_remove(name: str):
+                            def _remove() -> None:
+                                dropoff_mod.remove(name)
+                                draw()
+                                ui.notify(f"Removed {name}", type="info")
+                            return _remove
+
+                        ui.button("Remove", icon="delete",
+                                  on_click=make_remove(photo["name"])) \
+                            .props("flat dense color=negative size=sm")
+
+        draw()
+
+        async def on_upload(event) -> None:
+            # NiceGUI hands the file over asynchronously; read the bytes before
+            # the temporary file is gone and validate them ourselves - the
+            # browser's content type is a claim, not a fact.
+            try:
+                data = await event.file.read()
+            except Exception as exc:  # noqa: BLE001 - report, never crash the page
+                ui.notify(f"Could not read the file: {exc}", type="negative")
+                return
+            try:
+                name = dropoff_mod.store(data, getattr(event.file, "name", "") or "")
+            except dropoff_mod.PhotoError as exc:
+                ui.notify(str(exc), type="negative")
+                return
+            draw()
+            ui.notify(f"Added {name}", type="positive")
+
+        ui.upload(on_upload=on_upload, auto_upload=True,
+                  label="Add photo").props("accept=image/* flat").classes("w-full")
+
+        ui.label("These photos describe the lab's hand-in process, so they are "
+                 "not part of a measurement's archive and stay when requests are "
+                 "deleted.").classes("text-xs text-grey-6")
 
 
 def _notification_panel(state: Dict[str, Any]) -> None:

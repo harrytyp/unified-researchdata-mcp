@@ -24,6 +24,20 @@ def _line(label: str, value: Any) -> str:
     return f"{label}: {value}" if value not in (None, "") else ""
 
 
+def _dropoff_photo_names() -> List[str]:
+    """Names of the lab's hand-in photos, for attaching to the mails.
+
+    Names only: the mailer reads the bytes when it builds the message, so a
+    photo removed between building the context and sending it simply is not
+    attached instead of failing the whole notification.
+    """
+    try:
+        from notify import dropoff
+        return [photo["name"] for photo in dropoff.list_photos()]
+    except Exception:  # noqa: BLE001 - a missing photo must never block a mail
+        return []
+
+
 def _parameter_lines(params: Optional[Dict[str, Any]]) -> List[str]:
     """The parameter overview both the operator and the requester get.
 
