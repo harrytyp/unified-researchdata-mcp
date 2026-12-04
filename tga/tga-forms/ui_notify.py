@@ -38,6 +38,8 @@ from notify import elabftw as elabftw_mod
 from notify import eln_export, entry_data, events, mailer
 from notify import settings as settings_mod
 
+import roles
+
 log = logging.getLogger("tga.pages")
 
 # Filled by register(); the pages call through these into the form app.
@@ -98,7 +100,8 @@ HEADER_ITEMS = (
 )
 
 
-def header(active: str = "", user: Optional[dict] = None) -> None:
+def header(active: str = "", user: Optional[dict] = None,
+           token: str = "") -> None:
     """The one header for the form and all sub-pages (app.py calls this too)."""
     state = _api["state"]()
     with ui.header().classes("tga-header items-center px-4 gap-3 no-shadow"):
@@ -113,7 +116,7 @@ def header(active: str = "", user: Optional[dict] = None) -> None:
                          + (" tga-header-btn-active" if label == active else ""))
         # Settings are for the accounts listed in the settings file only, so the
         # entry is not shown to everyone.
-        if settings_mod.is_admin(user):
+        if settings_mod.is_admin(user) or roles.role_for(user, token):
             ui.button("Admin", on_click=lambda: _api["navigate"](
                 "/nomad-oasis/api/tga-forms/admin")) \
                 .props("flat dense no-caps") \
@@ -870,35 +873,45 @@ def page_admin(request: Request) -> None:
     if token:
         _api["state"]()["auth"] = token
     user = _api["get_user"]()
-    _header("Admin", user)
+    _header("Admin", user, token)
 
     if _needs_login(user, "The admin page"):
         return
-    if not settings_mod.is_admin(user):
+    # Two roles reach this page: admins everything, operators the operating
+    # material. The role comes from NOMAD group membership, so removing somebody
+    # from the group takes effect on their next request.
+    role = roles.role_for(user, token)
+    if not role:
         with ui.column().classes("w-full tga-page"):
             with ui.element("div").classes("tga-panel w-full"):
                 ui.icon("block", color="#f59e0b").classes("text-3xl")
                 ui.label("Not enabled for this account").classes("text-lg font-medium")
-                ui.label("This page configures the mail account and the API keys, so it "
-                         "is limited to the accounts listed in the settings. Ask the "
-                         "administrator to add you if you need access.").classes("text-sm")
+                ui.label("This page is for the laboratory: the accounts listed as "
+                         "administrators and the members of the operator group. Ask "
+                         "an administrator to add you if you need access.").classes("text-sm")
         return
 
     settings = settings_mod.load_settings()
-    state: Dict[str, Any] = {"settings": settings}
+    state: Dict[str, Any] = {"settings": settings, "role": role}
 
     with ui.column().classes("w-full tga-page"):
         with ui.column().classes("w-full tga-hero"):
             ui.label("TGA request system - settings").classes("tga-hero-title")
-            ui.label("Mail account, recipients, notifications, eLabFTW defaults and the "
-                     "queue. Everything is stored server side; passwords and API keys "
-                     "are never shown again once saved.").classes("tga-hero-sub")
+            ui.label("Drop-off material, recipients, notifications and the queue. "
+                     "Accounts, credentials and access are handled by the "
+                     "administrators.").classes("tga-hero-sub")
 
-        _mail_panel(state)
+        # An operator sees the operating material; the panels that configure
+        # access or credentials are not rendered for them at all. The write
+        # paths check the role again - this is what makes the page readable,
+        # not what makes it safe.
+        if roles.can(role, "settings.mail"):
+            _mail_panel(state)
         _recipient_panel(state)
         _notification_panel(state)
-        _access_panel(state)
-        _token_panel(state)
+        if roles.can(role, "access.tokens"):
+            _access_panel(state)
+            _token_panel(state)
         _queue_panel(state)
         _audit_panel(state)
 
@@ -1091,6 +1104,13 @@ def _reload_page() -> None:
 
 
 def _save(state: Dict[str, Any], patch: Dict[str, Any], note: str = "") -> None:
+    # The permission check lives here, not in the panels: every write goes
+    # through this function, and a request can be sent by hand.
+    try:
+        roles.check_patch(state.get("role"), patch)
+    except roles.NotAllowed as exc:
+        ui.notify(str(exc), type="negative", position="top")
+        return
     state["settings"] = settings_mod.save_settings(patch)
     ui.notify(note or "Saved", type="positive", position="top")
     # Die Panels bauen sich aus state auf, und state bleibt bis zum naechsten
