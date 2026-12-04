@@ -1,9 +1,9 @@
 {
-  "version": "1.5.6",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.6/TGA_Operator.exe",
-  "sha256": "5c767248bb29885aac62da5d099aa738fd473a81c7de7b10e33373b13da80dd2",
-  "size": 41541534,
-  "notes": "NOMAD-Anmeldung greift jetzt sofort - kein Neustart mehr, das Fenster wechselt von selbst zum Board (DIT-282). Kein Windows-Netzwerkdialog mehr: die App hoert nur noch auf 127.0.0.1 (DIT-281). Update-Crash behoben - setuptools fliegt aus dem Paket (DIT-298, 1,4 MB kleiner). TRIOS nennt die Methode jetzt \"Pan 1 - Probe 1\" (DIT-291). Tiegeltyp Platinum HT wird ins .tprc geschrieben (DIT-297). Purge-Fluesse nur am Programmanfang plus Kuehlrampe (DIT-292). Neu: Refresh-Knopf, Ordner-oeffnen, Sign-out in der Toolbar, Sortierung nach Datum, Titelleiste weg, Slots 01-05 intern reserviert.",
+  "version": "1.5.7",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.7/TGA_Operator.exe",
+  "sha256": "a1dbecd0f10c24fc48e632d43cc5db6de75d92d1deb51368b090099dcc24af03",
+  "size": 41541729,
+  "notes": "Kein Flackern mehr: das Board zeichnet nur noch neu, wenn sich die Karten tatsaechlich aendern. Kein Selbst-Neuladen mehr (die Seite lud bisher etwa alle 50 s von selbst neu). Der Refresh-Knopf zeichnet weiterhin sofort neu. Gemessen: Median 18 ms bei laufenden Hintergrund-Timern, kein Ausschlag ueber 1 s.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.6"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.7"
 }
