@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGA Operator — Kopfzeilen-Varianten</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --bg:#f7f7f8; --panel:#fff; --fg:#16181d; --muted:#6b7280; --line:#e4e6eb;
+    --accent:#2563eb; --accent-soft:#eff4ff; --ok:#0f9d58; --warn:#b45309;
+    --radius:10px;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  body{font-family:var(--font);background:var(--bg);color:var(--fg);line-height:1.45;
+       -webkit-font-smoothing:antialiased;padding:0 0 80px}
+
+  /* ---------- switcher ---------- */
+  .switch{position:sticky;top:0;z-index:50;background:#fff;border-bottom:1px solid var(--line);
+          padding:10px 20px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .switch strong{font-size:13px;letter-spacing:.02em;color:var(--muted);margin-right:8px;
+                 text-transform:uppercase}
+  .switch button{font:inherit;font-size:13px;padding:6px 12px;border-radius:7px;cursor:pointer;
+                 border:1px solid var(--line);background:#fff;color:#374151}
+  .switch button:hover{background:#f3f4f6}
+  .switch button.on{background:var(--fg);color:#fff;border-color:var(--fg)}
+  .switch .note{margin-left:auto;font-size:12px;color:var(--muted)}
+
+  .stage{padding:26px 22px 0;max-width:1180px;margin:0 auto}
+  .caption{font-size:12.5px;color:var(--muted);margin:0 0 10px}
+  .caption b{color:#374151;font-weight:600}
+  .frame{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+         overflow:hidden;box-shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px -12px rgba(16,24,40,.10)}
+  .variant{display:none}
+  .variant.on{display:block}
+
+  /* ---------- shared bits ---------- */
+  .tabs{display:flex;gap:2px}
+  .tab{display:inline-flex;align-items:center;gap:7px;padding:8px 13px;border-radius:8px;
+       font-size:13.5px;font-weight:500;color:#4b5563;cursor:pointer;border:0;background:none;
+       font-family:inherit;transition:background .12s,color .12s;white-space:nowrap;min-width:0}
+  .tab:hover{background:#f3f4f6;color:#111827}
+  .tab.active{color:#111827}
+  .tab svg{width:15px;height:15px;opacity:.75}
+  .ico{width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;
+       border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:#4b5563}
+  .ico:hover{background:#f3f4f6;color:#111827}
+  .ico svg{width:17px;height:17px}
+  .who{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:#374151;
+       padding:5px 10px;border-radius:999px;background:#f3f4f6;white-space:nowrap;flex:none}
+  .who b{font-weight:600}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+
+  /* global search */
+  .gs{display:flex;align-items:center;gap:9px;border:1px solid var(--line);
+      background:#fbfbfc;border-radius:9px;padding:0 11px;height:36px;cursor:text}
+  .gs:hover{border-color:#d1d5db}
+  .gs.on{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-soft)}
+  .gs svg{width:15px;height:15px;color:#9ca3af;flex:none}
+  .gs input{border:0;background:none;outline:0;font:inherit;font-size:13.5px;color:var(--fg);
+            width:100%;min-width:0;text-overflow:ellipsis}
+  .gs input::placeholder{color:#a1a7b3}
+  kbd{font:inherit;font-size:10.5px;padding:2px 5px;border-radius:5px;border:1px solid #e2e4e9;
+      background:#fff;color:#8b919c;white-space:nowrap;flex:none}
+
+  /* suggestion popover under global search */
+  .sug{position:absolute;left:0;right:0;top:calc(100% + 6px);background:#fff;border:1px solid var(--line);
+       border-radius:11px;box-shadow:0 12px 32px -10px rgba(16,24,40,.20);overflow:hidden;
+       display:none;z-index:20}
+  .sug.on{display:block}
+  .sug .head{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#9ca3af;
+             padding:9px 12px 5px}
+  .sug .row{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:13px;cursor:pointer}
+  .sug .row:hover{background:#f6f7f9}
+  .sug .row .k{font-size:11px;color:#9ca3af;margin-left:auto}
+  .sug .row .pill{font-size:10.5px;padding:1.5px 7px;border-radius:999px;background:#f1f3f6;
+                  color:#5b6472}
+
+  /* board */
+  .board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px 18px 20px}
+  .col{background:#fafafb;border:1px solid #eef0f3;border-radius:12px;padding:10px;min-height:190px}
+  .colhead{display:flex;align-items:center;gap:7px;margin-bottom:9px;font-size:12.5px;font-weight:600}
+  .colhead .c{margin-left:auto;font-size:11px;font-weight:600;color:#6b7280;background:#eceef2;
+              padding:1px 7px;border-radius:999px}
+  .card{background:#fff;border:1px solid #e9ebef;border-radius:9px;padding:9px 10px;
+        box-shadow:0 1px 1px rgba(16,24,40,.03);margin-bottom:8px}
+  .card .t{font-size:13px;font-weight:600;margin-bottom:3px}
+  .card .m{font-size:11px;color:#8b919c;display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+  .card .uid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;
+             color:var(--accent);background:var(--accent-soft);padding:1px 5px;border-radius:4px}
+  .accentbar{height:3px;border-radius:3px;margin:-9px -10px 8px;border-radius:9px 9px 0 0}
+  .a-amber{background:#f59e0b}.a-blue{background:#3b82f6}.a-green{background:#10b981}
+
+  /* download sequence — the thing that should look nicer */
+  .dl{border:0;background:none;font:inherit;cursor:pointer;font-size:12px;color:#4b5563;
+      display:inline-flex;align-items:center;gap:5px;padding:5px 7px;border-radius:7px}
+  .dl:hover{background:#f3f4f6;color:#111827}
+  .dl svg{width:13px;height:13px}
+
+  /* ---------- variant A: linear-ish single row ---------- */
+  .A{border-bottom:1px solid var(--line);padding:0 16px;display:flex;align-items:center;gap:12px;
+     height:58px;background:#fff}
+  .A .brand{font-size:13px;font-weight:650;letter-spacing:-.01em;padding-right:12px;
+            border-right:1px solid var(--line);color:#111827;white-space:nowrap;flex:none}
+  .A .tabs{flex:0 1 auto;min-width:0;overflow:hidden}
+  .A .tab.active{background:#f1f3f6;color:#111827;font-weight:600}
+  .A .gswrap{position:relative;flex:1 1 200px;min-width:140px;max-width:460px;margin-left:auto}
+  .A .actions{display:flex;align-items:center;gap:2px;margin-left:4px;flex:none}
+  .A .tab{padding:8px 10px}
+  .A .ico{width:30px;height:30px}
+
+  /* ---------- variant B: two rows, toolbar ---------- */
+  .B .top{display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid var(--line)}
+  .B .brand{font-size:13.5px;font-weight:650;color:#111827;letter-spacing:-.01em}
+  .B .gswrap{position:relative;flex:1 1 260px;min-width:180px}
+  .B .actions{display:flex;align-items:center;gap:6px;margin-left:auto;flex:none}
+  .B .labelbtn{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12.5px;
+     padding:7px 11px;border-radius:8px;border:1px solid var(--line);background:#fff;
+     color:#374151;cursor:pointer}
+  .B .labelbtn:hover{background:#f9fafb}
+  .B .labelbtn svg{width:14px;height:14px;opacity:.8}
+  .B .labelbtn.primary{background:var(--fg);color:#fff;border-color:var(--fg)}
+  .B .labelbtn.primary:hover{background:#000}
+  .B .strip{display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line);
+            background:#fcfcfd}
+  .B .strip .tab{padding:11px 2px;border-radius:0;border-bottom:2px solid transparent;
+                 font-size:13px;color:#6b7280}
+  .B .strip .tab:hover{background:none;color:#111827}
+  .B .strip .tab.active{color:#111827;border-bottom-color:#111827;font-weight:600}
+  .B .strip .sort{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:12px;color:#6b7280}
+  .B .strip .sort b{display:inline-flex;align-items:center;gap:4px;font-weight:600;color:#374151}
+  .B .strip .sort svg{width:13px;height:13px;opacity:.6}
+
+  /* ---------- variant C: floating segmented pill ---------- */
+  .C{position:relative;padding:14px 16px 0}
+  .C .bar{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);
+          border-radius:12px;padding:8px 10px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  .C .seg{display:flex;gap:2px;background:#f3f4f6;border-radius:9px;padding:3px}
+  .C .seg .tab{padding:6px 13px;border-radius:7px;font-size:13px}
+  .C .seg .tab.active{background:#fff;color:#111827;font-weight:600;
+      box-shadow:0 1px 2px rgba(16,24,40,.10)}
+  .C .gswrap{position:relative;flex:1;max-width:440px;margin:0 auto}
+  .C .actions{display:flex;align-items:center;gap:4px}
+  .C .subtle{display:flex;align-items:center;gap:14px;padding:10px 6px 0;font-size:12px;color:#6b7280}
+  .C .subtle .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;
+                   background:#f3f4f6;color:#4b5563;font-size:11.5px}
+
+  /* ---------- variant D: command-first ---------- */
+  .D{border-bottom:1px solid var(--line)}
+  .D .top{display:flex;align-items:center;gap:10px;padding:12px 16px 10px}
+  .D .brand{font-size:13px;font-weight:650;color:#111827}
+  .D .brand span{color:#9ca3af;font-weight:400}
+  .D .gswrap{position:relative;flex:1}
+  .D .actions{display:flex;align-items:center;gap:3px}
+  .D .navrow{display:flex;align-items:center;gap:10px;padding:0 16px 10px}
+  .D .navrow .tabs{gap:1px;background:#f3f4f6;padding:3px;border-radius:9px}
+  .D .navrow .tab{padding:6px 12px;border-radius:7px;font-size:13px}
+  .D .navrow .tab.active{background:#fff;font-weight:600;color:#111827;
+      box-shadow:0 1px 2px rgba(16,24,40,.10)}
+  .D .navrow .hint{margin-left:auto;font-size:11.5px;color:#9ca3af}
+
+  /* download panel mockup, reused by all variants */
+  .dlpanel{position:relative;padding:16px 18px 22px;background:#fbfbfc;border-top:1px solid var(--line)}
+  .dlpanel .title{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#9ca3af;
+                  margin-bottom:9px}
+  .dlpanel .opts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:760px}
+  .opt{display:flex;gap:10px;align-items:flex-start;background:#fff;border:1px solid var(--line);
+       border-radius:10px;padding:11px 12px;cursor:pointer;text-align:left;font:inherit}
+  .opt:hover{border-color:#c9cdd6;box-shadow:0 1px 3px rgba(16,24,40,.05)}
+  .opt .ic{width:30px;height:30px;border-radius:8px;background:var(--accent-soft);color:var(--accent);
+           display:flex;align-items:center;justify-content:center;flex:none}
+  .opt .ic svg{width:15px;height:15px}
+  .opt .n{font-size:12.8px;font-weight:600;margin-bottom:1px}
+  .opt .d{font-size:11.5px;color:#8b919c;line-height:1.35}
+  .opt.rec{border-color:#bfd3fb;background:#fcfdff}
+</style>
+</head>
+<body>
+
+<div class="switch">
+  <strong>Vorschlag</strong>
+  <button data-v="A" class="on">A · Linear</button>
+  <button data-v="B">B · Werkzeug</button>
+  <button data-v="C">C · Schwebend</button>
+  <button data-v="D">D · Suche zuerst</button>
+  <span class="note">Klick auf Suche und Tabs ist live</span>
+</div>
+
+<div class="stage">
+  <p class="caption"><b>Alle vier:</b> kein Zähler mehr neben Refresh · Suche global über alle
+    Spalten · Download als eigenes Panel statt Button-Kette</p>
+  <div class="frame">
+
+  <!-- ================= A · LINEAR ================= -->
+  <div class="variant on" id="v-A">
+    <div class="A">
+      <div class="brand">TGA Operator</div>
+      <div class="tabs">
+        <button class="tab active">Board</button>
+        <button class="tab">List</button>
+        <button class="tab">Settings</button>
+        <button class="tab">Log</button>
+      </div>
+      <div class="gswrap">
+        <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input placeholder="Proben, Pan, Antragsteller durchsuchen…">
+          <kbd>⌘K</kbd>
+        </label>
+        <div class="sug">
+          <div class="head">Alle Bereiche</div>
+          <div class="row"><span class="pill">Arrived</span> Probe C <span class="k">CCC33</span></div>
+          <div class="row"><span class="pill">Measured</span> Probe B <span class="k">BBB22</span></div>
+          <div class="row"><span class="pill">Pan 06</span> Kollidon VA64 <span class="k">offen</span></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+        <button class="ico" title="Jetzt aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+        <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+        <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col"><div class="colhead">Arrived<span class="c">2</span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div></div>
+      <div class="col"><div class="colhead">In lab<span class="c">0</span></div></div>
+      <div class="col"><div class="colhead">In pan<span class="c">0</span></div>
+        <p class="m" style="font-size:11.5px;color:#8b919c">0 von 30 Positionen belegt</p></div>
+      <div class="col"><div class="colhead">Measured<span class="c">1</span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min · isotherm</div></div></div>
+    </div>
+    <div class="dlpanel">
+      <div class="title">Sequenz herunterladen</div>
+      <div class="opts">
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg></span>
+          <span><span class="n">Diese Probe</span><span class="d">Einzelnes .tprc für eine Messung</span></span></button>
+        <button class="opt rec"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></span>
+          <span><span class="n">Dieser Pan</span><span class="d">.tseq mit allen belegten Positionen</span></span></button>
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          <span><span class="n">Auswahl</span><span class="d">Mehrere Proben in einer Datei</span></span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= B · WERKZEUG ================= -->
+  <div class="variant" id="v-B">
+    <div class="B">
+      <div class="top">
+        <div class="brand">TGA Operator</div>
+        <div class="gswrap">
+          <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input placeholder="Alles durchsuchen — Proben, Pan, Status…">
+            <kbd>/</kbd>
+          </label>
+          <div class="sug">
+            <div class="head">Treffer über alle Spalten</div>
+            <div class="row"><span class="pill">Arrived</span> Probe C <span class="k">CCC33</span></div>
+            <div class="row"><span class="pill">Measured</span> Probe B <span class="k">BBB22</span></div>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="labelbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg>Ordner</button>
+          <button class="labelbtn primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>Aktualisieren</button>
+          <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+          <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+        </div>
+      </div>
+      <div class="strip">
+        <button class="tab active">Board</button>
+        <button class="tab">List</button>
+        <button class="tab">Settings</button>
+        <button class="tab">Log</button>
+        <span class="sort">Sortierung <b>Neueste zuerst <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg></b></span>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col"><div class="colhead">Arrived<span class="c">2</span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div></div>
+      <div class="col"><div class="colhead">In lab<span class="c">0</span></div></div>
+      <div class="col"><div class="colhead">In pan<span class="c">0</span></div>
+        <p style="font-size:11.5px;color:#8b919c">0 von 30 belegt</p></div>
+      <div class="col"><div class="colhead">Measured<span class="c">1</span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min · isotherm</div></div></div>
+    </div>
+    <div class="dlpanel">
+      <div class="title">Sequenz herunterladen</div>
+      <div class="opts">
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg></span>
+          <span><span class="n">Diese Probe</span><span class="d">Einzelnes .tprc für eine Messung</span></span></button>
+        <button class="opt rec"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></span>
+          <span><span class="n">Dieser Pan</span><span class="d">.tseq mit allen belegten Positionen</span></span></button>
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          <span><span class="n">Auswahl</span><span class="d">Mehrere Proben in einer Datei</span></span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= C · SCHWEBEND ================= -->
+  <div class="variant" id="v-C">
+    <div class="C">
+      <div class="bar">
+        <div class="seg">
+          <button class="tab active">Board</button>
+          <button class="tab">List</button>
+          <button class="tab">Settings</button>
+          <button class="tab">Log</button>
+        </div>
+        <div class="gswrap">
+          <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input placeholder="Suchen…">
+            <kbd>⌘K</kbd>
+          </label>
+          <div class="sug">
+            <div class="head">Global</div>
+            <div class="row"><span class="pill">Arrived</span> Probe C <span class="k">CCC33</span></div>
+            <div class="row"><span class="pill">Measured</span> Probe B <span class="k">BBB22</span></div>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+          <button class="ico" title="Aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+          <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+          <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+        </div>
+      </div>
+      <div class="subtle">
+        <span class="chip">3 Proben heute</span>
+        <span class="chip">Pan 1 · 0/30 belegt</span>
+        <span style="margin-left:auto">Neueste zuerst</span>
+      </div>
+    </div>
+    <div class="board" style="padding-top:14px">
+      <div class="col"><div class="colhead">Arrived<span class="c">2</span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div></div>
+      <div class="col"><div class="colhead">In lab<span class="c">0</span></div></div>
+      <div class="col"><div class="colhead">In pan<span class="c">0</span></div>
+        <p style="font-size:11.5px;color:#8b919c">0 von 30 belegt</p></div>
+      <div class="col"><div class="colhead">Measured<span class="c">1</span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min · isotherm</div></div></div>
+    </div>
+    <div class="dlpanel">
+      <div class="title">Sequenz herunterladen</div>
+      <div class="opts">
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg></span>
+          <span><span class="n">Diese Probe</span><span class="d">Einzelnes .tprc für eine Messung</span></span></button>
+        <button class="opt rec"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></span>
+          <span><span class="n">Dieser Pan</span><span class="d">.tseq mit allen belegten Positionen</span></span></button>
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          <span><span class="n">Auswahl</span><span class="d">Mehrere Proben in einer Datei</span></span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= D · SUCHE ZUERST ================= -->
+  <div class="variant" id="v-D">
+    <div class="D">
+      <div class="top">
+        <div class="brand">TGA <span>/ Operator</span></div>
+        <div class="gswrap">
+          <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input placeholder="Probe, Pan oder Antragsteller…">
+            <kbd>⌘K</kbd>
+          </label>
+          <div class="sug">
+            <div class="head">Überall suchen</div>
+            <div class="row"><span class="pill">Board</span> Probe C <span class="k">CCC33</span></div>
+            <div class="row"><span class="pill">List</span> Probe B <span class="k">BBB22</span></div>
+            <div class="row"><span class="pill">Log</span> Pan 1 geladen <span class="k">09:14</span></div>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+          <button class="ico" title="Aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+          <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+        </div>
+      </div>
+      <div class="navrow">
+        <div class="tabs">
+          <button class="tab active">Board</button>
+          <button class="tab">List</button>
+          <button class="tab">Settings</button>
+          <button class="tab">Log</button>
+        </div>
+        <span class="hint"><span class="dot" style="display:inline-block;margin-right:5px"></span>M. Schramm · Neueste zuerst</span>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col"><div class="colhead">Arrived<span class="c">2</span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div></div>
+      <div class="col"><div class="colhead">In lab<span class="c">0</span></div></div>
+      <div class="col"><div class="colhead">In pan<span class="c">0</span></div>
+        <p style="font-size:11.5px;color:#8b919c">0 von 30 belegt</p></div>
+      <div class="col"><div class="colhead">Measured<span class="c">1</span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min · isotherm</div></div></div>
+    </div>
+    <div class="dlpanel">
+      <div class="title">Sequenz herunterladen</div>
+      <div class="opts">
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg></span>
+          <span><span class="n">Diese Probe</span><span class="d">Einzelnes .tprc für eine Messung</span></span></button>
+        <button class="opt rec"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></span>
+          <span><span class="n">Dieser Pan</span><span class="d">.tseq mit allen belegten Positionen</span></span></button>
+        <button class="opt"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+          <span><span class="n">Auswahl</span><span class="d">Mehrere Proben in einer Datei</span></span></button>
+      </div>
+    </div>
+  </div>
+
+  </div>
+</div>
+
+<script>
+  const buttons = document.querySelectorAll('.switch button[data-v]');
+  buttons.forEach(b => b.addEventListener('click', () => {
+    buttons.forEach(x => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.variant').forEach(v => {
+      v.classList.toggle('on', v.id === 'v-' + b.dataset.v);
+    });
+  }));
+
+  // Global search: focus ring + suggestions, live in every variant.
+  document.querySelectorAll('.gs input').forEach(input => {
+    const wrap = input.closest('.gs');
+    const box = wrap.parentElement.querySelector('.sug');
+    input.addEventListener('focus', () => {
+      wrap.classList.add('on');
+      if (box) box.classList.add('on');
+    });
+    input.addEventListener('blur', () => {
+      wrap.classList.remove('on');
+      setTimeout(() => box && box.classList.remove('on'), 120);
+    });
+  });
+
+  // Tabs are clickable so the header can be judged in both states.
+  document.querySelectorAll('.variant').forEach(variant => {
+    variant.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        variant.querySelectorAll('.tab').forEach(t =>
+          t.classList.toggle('active', t === tab));
+      });
+    });
+  });
+
+  // The download options behave like a choice, not a dead picture.
+  document.querySelectorAll('.opt').forEach(opt => {
+    opt.addEventListener('click', () => {
+      const group = opt.parentElement;
+      group.querySelectorAll('.opt').forEach(o => o.classList.remove('rec'));
+      opt.classList.add('rec');
+    });
+  });
+</script>
+</body>
+</html>

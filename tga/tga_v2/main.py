@@ -114,6 +114,14 @@ STRINGS = {
     'batch_tseq': {'en': 'Batch .tseq', 'de': 'Batch .tseq'},
     # One .tseq for the whole pan, no selection needed. The operator works in
     # pans: what is in the instrument is exactly what belongs in one run.
+    'download_pan_short': {'en': 'Sequenz', 'de': 'Sequenz'},
+    'download_pan_nothing': {'en': 'Nothing on the pan yet',
+                             'de': 'Noch nichts im Pan'},
+    'assign_slots_short': {'en': 'Zuteilen', 'de': 'Zuteilen'},
+    'assign_slots_nothing': {'en': 'Nothing waiting for a position',
+                             'de': 'Nichts wartet auf eine Position'},
+    'search_all_placeholders': {'en': 'Sample, pan, requester…',
+                                'de': 'Probe, Pan, Antragsteller…'},
     'download_pan': {'en': 'Download this pan ({n})', 'de': 'Diesen Pan laden ({n})'},
     'download_pan_empty': {'en': 'Download this pan', 'de': 'Diesen Pan laden'},
     'download_pan_hint': {'en': 'One .tseq for every sample in the pan, in pan order',
@@ -437,16 +445,18 @@ def redraw_if_not_searching():
 # ── Refresh (io_bound so the UI never freezes) ─────────────────
 
 def set_refresh_count(n: int) -> None:
-    """Keep the toolbar button's label/tooltip on the last upload count."""
-    btn = refs.get('btn_refresh')
+    """Keep the refresh tooltip on the last upload count.
+
+    The button itself no longer carries a number: next to a refresh icon a
+    badge reads as "3 things to do" rather than "3 uploads". The tooltip
+    keeps the detail; the board's column badges carry the counts.
+    """
     tip = refs.get('refresh_tip')
     try:
-        if btn is not None:
-            btn.set_text(f'{_("refresh_now")} ({n})')
-        if tip is not None:
+        if tip is not None and n:
             tip.set_text(f'{_("refresh_now")} · {n} {_("uploads")}')
     except Exception:
-        # The page may already be gone (a closed tab); a stale label is harmless.
+        # The page may already be gone (a closed tab); a stale tooltip is harmless.
         pass
 
 
@@ -1422,11 +1432,16 @@ def build_board_shell():
                     ui.label(str(backend.current_operator() or '')).classes(
                         'text-sm font-bold tga-title tga-operator-name '
                         'truncate max-w-[18rem]')
-                with ui.tabs().classes('flex-1 min-w-0 overflow-x-auto flex-nowrap') as tabs:
+                with ui.tabs().classes('flex-0 min-w-0 flex-nowrap') as tabs:
                     tab_board = ui.tab(_('tab_board'), icon='view_kanban')
                     tab_list = ui.tab(_('tab_list'), icon='view_list')
                     tab_settings = ui.tab(_('tab_settings'), icon='settings')
                     tab_log = ui.tab(_('tab_log'), icon='terminal')
+                # One search for the whole board: the operator knows the sample,
+                # not which column it is in. It narrows every column at once.
+                refs['search_global'] = ui_board.build_global_search(
+                    lambda value: ui_board.set_global_filter(
+                        backend, value, refs.get('board_container')))
                 # Update + sync indicators used to sit in the title band; keep
                 # them in the toolbar so the banner and spinner still appear.
                 refs['update_box'] = ui.row().classes('items-center gap-2')

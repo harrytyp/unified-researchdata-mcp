@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGA Operator — Aktionen im Spaltenkopf</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --bg:#f7f7f8; --panel:#fff; --fg:#16181d; --muted:#6b7280; --line:#e4e6eb;
+    --accent:#2563eb; --accent-soft:#eff4ff; --ok:#0f9d58;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  body{font-family:var(--font);background:var(--bg);color:var(--fg);line-height:1.45;
+       -webkit-font-smoothing:antialiased;padding:0 0 70px}
+
+  .switch{position:sticky;top:0;z-index:50;background:#fff;border-bottom:1px solid var(--line);
+          padding:10px 20px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .switch strong{font-size:12px;letter-spacing:.05em;color:var(--muted);margin-right:6px;
+                 text-transform:uppercase}
+  .switch button{font:inherit;font-size:13px;padding:6px 12px;border-radius:7px;cursor:pointer;
+                 border:1px solid var(--line);background:#fff;color:#374151}
+  .switch button:hover{background:#f3f4f6}
+  .switch button.on{background:var(--fg);color:#fff;border-color:var(--fg)}
+  .switch .note{margin-left:auto;font-size:12px;color:var(--muted)}
+
+  .stage{padding:24px 20px 0;max-width:1560px;margin:0 auto}
+  .caption{font-size:12.5px;color:var(--muted);margin:0 0 10px}
+  .caption b{color:#374151;font-weight:600}
+  .frame{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+         box-shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px -12px rgba(16,24,40,.10);
+         display:flex;flex-direction:column}
+  .variant{display:none;flex-direction:column}
+  .variant.on{display:flex}
+
+  /* ---------- A header (unchanged) ---------- */
+  .hdr{border-bottom:1px solid var(--line);padding:0 16px;display:flex;align-items:center;
+       gap:12px;height:58px;background:#fff;flex:none}
+  .hdr .brand{font-size:13px;font-weight:650;letter-spacing:-.01em;padding-right:12px;
+              border-right:1px solid var(--line);color:#111827;white-space:nowrap;flex:none}
+  .tabs{display:flex;gap:2px;flex:0 1 auto;min-width:0;overflow:hidden}
+  .tab{display:inline-flex;align-items:center;gap:7px;padding:8px 10px;border-radius:8px;
+       font-size:13.5px;font-weight:500;color:#4b5563;cursor:pointer;border:0;background:none;
+       font-family:inherit;white-space:nowrap;min-width:0}
+  .tab:hover{background:#f3f4f6;color:#111827}
+  .tab.active{background:#f1f3f6;color:#111827;font-weight:600}
+  .gswrap{position:relative;flex:1 1 200px;min-width:140px;max-width:460px;margin-left:auto}
+  .gs{display:flex;align-items:center;gap:9px;border:1px solid var(--line);background:#fbfbfc;
+      border-radius:9px;padding:0 11px;height:36px;cursor:text}
+  .gs:hover{border-color:#d1d5db}
+  .gs.on{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-soft)}
+  .gs svg{width:15px;height:15px;color:#9ca3af;flex:none}
+  .gs input{border:0;background:none;outline:0;font:inherit;font-size:13.5px;color:var(--fg);
+            width:100%;min-width:0;text-overflow:ellipsis}
+  .gs input::placeholder{color:#a1a7b3}
+  kbd{font:inherit;font-size:10.5px;padding:2px 5px;border-radius:5px;border:1px solid #e2e4e9;
+      background:#fff;color:#8b919c;white-space:nowrap;flex:none}
+  .sug{position:absolute;left:0;right:0;top:calc(100% + 6px);background:#fff;
+       border:1px solid var(--line);border-radius:11px;
+       box-shadow:0 12px 32px -10px rgba(16,24,40,.20);overflow:hidden;display:none;z-index:30}
+  .sug.on{display:block}
+  .sug .head{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#9ca3af;
+             padding:9px 12px 5px}
+  .sug .row{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:13px;cursor:pointer}
+  .sug .row:hover{background:#f6f7f9}
+  .sug .row .k{font-size:11px;color:#9ca3af;margin-left:auto}
+  .sug .pill{font-size:10.5px;padding:1.5px 7px;border-radius:999px;background:#f1f3f6;color:#5b6472}
+
+  .actions{display:flex;align-items:center;gap:2px;margin-left:4px;flex:none}
+  .ico{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;
+       border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:#4b5563}
+  .ico:hover{background:#f3f4f6;color:#111827}
+  .ico svg{width:17px;height:17px}
+  .who{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:#374151;
+       padding:5px 10px;border-radius:999px;background:#f3f4f6;white-space:nowrap;flex:none}
+  .who b{font-weight:600}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+
+  /* ---------- board + column header with action ---------- */
+  .board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px 18px 20px;
+         align-content:start;min-width:0}
+  .col{background:#fafafb;border:1px solid #eef0f3;border-radius:12px;padding:10px;min-height:170px;
+       display:flex;flex-direction:column;min-width:0;
+       container-type:inline-size}
+
+  /* the header row: title · count · action */
+  .colhead{display:flex;align-items:center;gap:5px;margin-bottom:9px;min-height:24px;min-width:0}
+  .colhead .name{font-size:12.5px;font-weight:600;white-space:nowrap;flex:none}
+  .colhead .c{font-size:11px;font-weight:600;color:#6b7280;background:#eceef2;
+              padding:1px 5px;border-radius:999px;flex:none;min-width:18px;text-align:center}
+  .colhead .sp{flex:1 1 auto;min-width:0}
+
+  /* -- variant 1: icon-only -- */
+  .act{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;
+       border-radius:6px;border:1px solid transparent;background:none;cursor:pointer;
+       color:#6b7280;flex:none;padding:0}
+  .act:hover{background:#eceef2;color:#111827}
+  .act svg{width:14px;height:14px}
+  .act.primary{color:var(--accent);background:var(--accent-soft);border-color:#c9dcfd}
+  .act.primary:hover{background:#dbe8fe;color:#1d4ed8}
+
+  /* -- variant 2: icon + label -- */
+  .act.lbl{width:auto;gap:4px;padding:0 6px;height:24px;font:inherit;font-size:11px;
+           font-weight:500;white-space:nowrap;border-color:var(--line);background:#fff;color:#4b5563;
+           flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .act.lbl:hover{background:#f3f4f6;color:#111827;border-color:#d8dbe2}
+  .act.lbl svg{width:12px;height:12px;flex:none}
+  .act .lb{display:inline}
+  /* Schmale Spalte: das Wort faellt weg, das Icon bleibt - der Tooltip traegt die Bedeutung. */
+  @container (max-width: 168px) {
+    .act.lbl .lb{display:none}
+    .act.lbl{padding:0 6px}
+  }
+  .act.lbl.primary{background:var(--accent-soft);border-color:#c9dcfd;color:#1d4ed8}
+  .act.lbl.primary:hover{background:#dbe8fe;color:#1d4ed8}
+  /* beide Kopf-Aktionen gleich gewichtet: eine Aktion, aber kein Schrei */
+  .act.lbl.hdr{background:#fff;border-color:var(--line);color:#4b5563}
+  .act.lbl.hdr:hover{background:#f3f4f6;color:#111827}
+  .act.lbl.hdr svg{color:#6b7280}
+  .act.lbl.hdr strong{font-weight:600;color:#374151}
+
+  /* -- variant 3: disabled until there is something to do -- */
+  .act[disabled]{opacity:.38;cursor:not-allowed;background:none;border-color:transparent;color:#9aa1ad}
+  .act[disabled]:hover{background:none;color:#9aa1ad}
+  .act.lbl[disabled]{border-color:var(--line);background:#f7f8fa}
+
+  /* cards */
+  .card{background:#fff;border:1px solid #e9ebef;border-radius:9px;padding:9px 10px;
+        box-shadow:0 1px 1px rgba(16,24,40,.03);margin-bottom:8px;min-width:0;overflow:hidden}
+  .card .t{font-size:13px;font-weight:600;margin-bottom:3px}
+  .card .m{font-size:11px;color:#8b919c;display:flex;gap:7px;flex-wrap:wrap;align-items:center;
+          min-width:0;overflow-wrap:anywhere}
+  .card .uid{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;
+             color:var(--accent);background:var(--accent-soft);padding:1px 5px;border-radius:4px}
+  .accentbar{height:3px;margin:-9px -10px 8px;border-radius:9px 9px 0 0}
+  .a-amber{background:#f59e0b}.a-green{background:#10b981}.a-violet{background:#8b5cf6}
+  .panchip{display:flex;align-items:center;gap:6px;font-size:11px;color:#6b7280;
+           background:#fff;border:1px dashed #d8dbe2;border-radius:8px;padding:6px 8px;margin-top:2px}
+  .panchip b{color:#374151;font-weight:600}
+  .slots{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;margin-top:6px}
+  .slot{height:18px;border-radius:4px;background:#f0f2f5;border:1px solid #e4e7ec;
+        display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:600;
+        color:#9aa1ad;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .slot.full{color:#2563eb;font-weight:700;background:#eef4ff;border-color:#c9dcfd}
+
+  .why{margin:12px 0 0;font-size:12.5px;color:#6b7280;line-height:1.55}
+  .why b{color:#374151}
+  /* tooltip that appears on hover, so "icon only" can still be understood */
+  .tip{position:relative}
+  .tip::after{content:attr(data-tip);position:absolute;bottom:calc(100% + 8px);right:-2px;
+              background:#16181d;color:#fff;font-size:11px;font-weight:400;padding:4px 8px;
+              border-radius:6px;white-space:nowrap;opacity:0;pointer-events:none;
+              transition:opacity .1s;z-index:40}
+  .tip:hover::after{opacity:1}
+</style>
+</head>
+<body>
+
+<div class="switch">
+  <strong>Spaltenkopf</strong>
+  <button data-v="1" class="on">1 · nur Icon</button>
+  <button data-v="2">2 · Icon + Wort</button>
+  <button data-v="3">3 · Icon, ausgegraut wenn nichts zu tun</button>
+  <span class="note">Kopf und Board unverändert · hover über die Icons zeigt den Tooltip</span>
+</div>
+
+<div class="stage">
+  <p class="caption"><b>Aktion sitzt im Spaltenkopf.</b> „Zuteilen" bei <b>In lab</b>,
+    „Sequenz" bei <b>In pan</b>. Keine Belegungsanzeige, keine globale Leiste.</p>
+
+  <div class="frame">
+
+  <!-- ================= 1 · NUR ICON ================= -->
+  <div class="variant on" id="v-1">
+    <div class="hdr">
+      <div class="brand">TGA Operator</div>
+      <div class="tabs">
+        <button class="tab active">Board</button><button class="tab">List</button>
+        <button class="tab">Settings</button><button class="tab">Log</button>
+      </div>
+      <div class="gswrap">
+        <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input placeholder="Proben, Pan, Antragsteller…"><kbd>⌘K</kbd></label>
+        <div class="sug"><div class="head">Alle Bereiche</div>
+          <div class="row"><span class="pill">In lab</span> Probe D <span class="k">DDD44</span></div>
+          <div class="row"><span class="pill">In pan</span> Position 06 <span class="k">EEE55</span></div></div>
+      </div>
+      <div class="actions">
+        <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+        <button class="ico" title="Jetzt aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+        <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+        <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col">
+        <div class="colhead"><span class="name">Arrived</span><span class="c">1</span><span class="sp"></span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In lab</span><span class="c">1</span><span class="sp"></span>
+          <button class="act tip" data-tip="Positionen zuteilen" aria-label="Positionen zuteilen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg></button>
+        </div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe D</div>
+          <div class="m"><span class="uid">DDD44</span> 5 K/min</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In pan</span><span class="c">1</span><span class="sp"></span>
+          <button class="act primary tip" data-tip="Sequenz laden (.tseq)" aria-label="Sequenz laden">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><path d="M4 20h16"/></svg></button>
+        </div>
+        <div class="card"><div class="accentbar a-violet"></div><div class="t">Probe E</div>
+          <div class="m"><span class="uid">EEE55</span> Position 06</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">Measured</span><span class="c">1</span><span class="sp"></span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 2 · ICON + WORT ================= -->
+  <div class="variant" id="v-2">
+    <div class="hdr">
+      <div class="brand">TGA Operator</div>
+      <div class="tabs">
+        <button class="tab active">Board</button><button class="tab">List</button>
+        <button class="tab">Settings</button><button class="tab">Log</button>
+      </div>
+      <div class="gswrap">
+        <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input placeholder="Proben, Pan, Antragsteller…"><kbd>⌘K</kbd></label>
+        <div class="sug"><div class="head">Alle Bereiche</div>
+          <div class="row"><span class="pill">In lab</span> Probe D <span class="k">DDD44</span></div></div>
+      </div>
+      <div class="actions">
+        <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+        <button class="ico" title="Jetzt aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+        <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+        <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col">
+        <div class="colhead"><span class="name">Arrived</span><span class="c">1</span><span class="sp"></span></div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In lab</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg><span class="lb">Zuteilen</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe D</div>
+          <div class="m"><span class="uid">DDD44</span> 5 K/min</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In pan</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl hdr">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><path d="M4 20h16"/></svg><span class="lb">Sequenz</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-violet"></div><div class="t">Probe E</div>
+          <div class="m"><span class="uid">EEE55</span> Position 06</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">Measured</span><span class="c">1</span><span class="sp"></span></div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 3 · AUSGEGRAUT WENN NICHTS ZU TUN ================= -->
+  <div class="variant" id="v-3">
+    <div class="hdr">
+      <div class="brand">TGA Operator</div>
+      <div class="tabs">
+        <button class="tab active">Board</button><button class="tab">List</button>
+        <button class="tab">Settings</button><button class="tab">Log</button>
+      </div>
+      <div class="gswrap">
+        <label class="gs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input placeholder="Proben, Pan, Antragsteller…"><kbd>⌘K</kbd></label>
+        <div class="sug"><div class="head">Alle Bereiche</div>
+          <div class="row"><span class="pill">Arrived</span> Probe C <span class="k">CCC33</span></div></div>
+      </div>
+      <div class="actions">
+        <button class="ico" title="Ordner öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v10H3z"/></svg></button>
+        <button class="ico" title="Jetzt aktualisieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button>
+        <span class="who"><span class="dot"></span><b>M. Schramm</b></span>
+        <button class="ico" title="Abmelden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 4h4v16h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg></button>
+      </div>
+    </div>
+    <div class="board">
+      <div class="col">
+        <div class="colhead"><span class="name">Arrived</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl" disabled title="Noch nichts zu zuteilen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg><span class="lb">Zuteilen</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe C</div>
+          <div class="m"><span class="uid">CCC33</span> 10 K/min · Kolja</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In lab</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7M14 17.5h7"/></svg><span class="lb">Zuteilen</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-amber"></div><div class="t">Probe D</div>
+          <div class="m"><span class="uid">DDD44</span> 5 K/min</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">In pan</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl hdr">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><path d="M4 20h16"/></svg><span class="lb">Sequenz</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-violet"></div><div class="t">Probe E</div>
+          <div class="m"><span class="uid">EEE55</span> Position 06</div></div>
+      </div>
+      <div class="col">
+        <div class="colhead"><span class="name">Measured</span><span class="c">1</span><span class="sp"></span>
+          <button class="act lbl" disabled title="Noch keine Ergebnisse">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v11"/><path d="m7 9 5 5 5-5"/><path d="M4 20h16"/></svg><span class="lb">Ergebnis</span></button>
+        </div>
+        <div class="card"><div class="accentbar a-green"></div><div class="t">Probe B</div>
+          <div class="m"><span class="uid">BBB22</span> 5 K/min</div></div>
+      </div>
+    </div>
+  </div>
+
+  <p class="why" id="why"><b>1 · nur Icon:</b> am wenigsten Platz, sehr ruhig. Dafür muss man den
+    Tooltip abwarten oder das Symbol kennen — und zwei Klicks-Ziele, die 14 px groß sind, trifft
+    man am Laborschirm nicht immer.</p>
+</div>
+
+<script>
+  const NOTES = {
+    '1': '<b>1 · nur Icon:</b> am wenigsten Platz, sehr ruhig. Dafür muss man den Tooltip abwarten oder das Symbol kennen — und Ziele, die 14 px groß sind, trifft man am Laborschirm nicht immer.',
+    '2': '<b>2 · Icon + Wort:</b> „Zuteilen" und „Sequenz" sind lesbar, ohne den Platz eines vollen Knopfes zu kosten. Meine Empfehlung: der Spaltenkopf trägt rechts eine Aktion, der Rest bleibt ruhig.',
+    '3': '<b>3 · Icon + Wort, ausgegraut wenn nichts zu tun:</b> dieselbe Kopfzeile, aber sie sagt auch, warum gerade nichts geht. Ehrlicher, kostet aber dieselbe Breite in jeder Spalte.'
+  };
+  const buttons = document.querySelectorAll('.switch button[data-v]');
+  buttons.forEach(b => b.addEventListener('click', () => {
+    buttons.forEach(x => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.variant').forEach(v =>
+      v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
+    document.getElementById('why').innerHTML = NOTES[b.dataset.v];
+  }));
+
+  document.querySelectorAll('.gs input').forEach(input => {
+    const wrap = input.closest('.gs');
+    const box = wrap.parentElement.querySelector('.sug');
+    input.addEventListener('focus', () => { wrap.classList.add('on'); if (box) box.classList.add('on'); });
+    input.addEventListener('blur', () => {
+      wrap.classList.remove('on'); setTimeout(() => box && box.classList.remove('on'), 120);
+    });
+  });
+  document.querySelectorAll('.variant').forEach(variant => {
+    variant.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => variant.querySelectorAll('.tab')
+        .forEach(t => t.classList.toggle('active', t === tab)));
+    });
+  });
+</script>
+</body>
+</html>

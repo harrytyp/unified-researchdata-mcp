@@ -18,6 +18,10 @@ on_redraw = None            # fn() — full rebuild (slot field, keyboard shortc
 # ein redraw_all() nach Refresh/Kommentar/Statuswechsel den Filter NICHT
 # wegwirft - sonst muesste der Operator nach jedem Sync neu suchen.
 _measured_filter = ''
+# Global filter: one query narrows EVERY column, not just Measured. The
+# operator remembers a sample, not where it currently sits, so a search
+# that only covers one column made him guess the status first.
+_global_filter = ''
 # Offene Spalten-Bodies und die Widgets der Measured-Spalte. Der Auto-Refresh
 # zeichnet nur diese neu, damit ein laufender Suchbegriff nicht verloren geht.
 _column_bodies: dict = {}
@@ -41,8 +45,10 @@ def build_refresh_button(on_click, count: int):
     Returns (button, tooltip) so main.py can keep the count current after a
     refresh without rebuilding the tabs.
     """
-    label = f'{_("refresh_now")} ({count})'
-    with ui.button(label, icon='refresh', on_click=on_click) \
+    # No count in the label: a number next to the refresh button reads as
+    # "3 pending actions", not "3 uploads". The board already carries the
+    # counts on its column badges; the tooltip keeps the detail.
+    with ui.button(_("refresh_now"), icon='refresh', on_click=on_click) \
             .props('flat dense no-caps') \
             .classes('tga-refresh-btn') as btn:
         tip = ui.tooltip(f'{_("refresh_now")} · {count} {_("uploads")}')
@@ -65,10 +71,19 @@ def build_open_folder_button(on_click, classes='tga-open-folder-btn'):
 # ── Reihenfolge / Spalteninhalt ───────────────────────────────
 
 def column_rows(backend: Backend, status: str):
-    """Rows of one column in the shared display order (backend.config)."""
+    """Rows of one column in the shared display order (backend.config).
+
+    The global search applies here, so every column narrows at once. The
+    Measured column additionally keeps its own limit ("last N"), which is
+    why it filters after limiting: a global hit beyond the limit is not
+    lost, because the limit is applied to the filtered set.
+    """
     rows = [r for r in backend.uploads
             if backend.display_status(r['upload_id'], r['has_result']) == status]
-    return backend._sort_rows(rows)
+    rows = backend._sort_rows(rows)
+    if _global_filter:
+        rows = [r for r in rows if matches_filter(backend, r, _global_filter)]
+    return rows
 
 
 def set_sort_order(backend: Backend, container, value):
@@ -141,6 +156,33 @@ def matches_filter(backend: Backend, r: dict, needle: str) -> bool:
     ]
     hay = ' '.join(p for p in parts if p).lower()
     return all(w in hay for w in words)
+
+
+def set_global_filter(backend: Backend, value, container) -> None:
+    """Apply the global query and rebuild every column body.
+
+    Only the column bodies are rebuilt, never the input itself: recreating the
+    field on each keystroke would drop the caret mid-typing (the reason the old
+    per-column search lived above the cards).
+    """
+    global _global_filter
+    _global_filter = (value or '').strip()
+    refresh_open_columns(backend)
+
+
+def global_filter() -> str:
+    return _global_filter
+
+
+def build_global_search(on_change) -> None:
+    """The one search field, in the header, above all columns."""
+    field = ui.input(placeholder=_('search_all_placeholders')) \
+        .props('dense outlined clearable debounce=250') \
+        .classes('w-72 tga-global-search')
+    field.on('focus', lambda e: _set_search_focus(True))
+    field.on('blur', lambda e: _set_search_focus(False))
+    field.on_value_change(lambda e: on_change(e.value))
+    return field
 
 
 def search_active() -> bool:
@@ -254,20 +296,9 @@ def build_board(backend: Backend, container: ui.column):
                         'p-2 min-h-[300px]') as col_outer:
                     build_column_header(backend, status)
                     if status == 'measured':
-                        # Search field + counter sit ABOVE the cards and stay
-                        # put while typing: only the cards are redrawn, the
-                        # whole board is not (otherwise the search field loses
-                        # focus on every keystroke).
-                        with ui.row().classes('items-center gap-2 w-full px-1'):
-                            search_in = ui.input(
-                                placeholder=_('measured_search'),
-                                # Re-created on every redraw, so it has to carry
-                                # the current filter - otherwise a refresh wipes
-                                # what the operator typed while the list stays
-                                # filtered, and the two disagree.
-                                value=_measured_filter) \
-                                .props('dense outlined clearable icon=search') \
-                                .classes('w-full tga-measured-search tga-search-input')
+                        # No own search field any more: the header carries one that
+                        # covers every column. Keeping both meant two filters with
+                        # different scopes and no way to tell which was active.
                         info_label = ui.label('').classes(
                             'text-xs text-grey-6 tga-sub px-1 tga-measured-info')
                     with ui.scroll_area().classes('h-[calc(100vh-260px)] w-full'):
@@ -279,17 +310,6 @@ def build_board(backend: Backend, container: ui.column):
                                     _measured_info['measured'] = info_label
                                     render_measured(backend, cards_box, info_label,
                                                     height_ref=(cards_box, info_label))
-                                # on_value_change fires per keystroke (measured in
-                                # a minimal NiceGUI page: one call with the whole
-                                # text). The native input event does NOT reach the
-                                # server from a Quasar q-input - attaching there
-                                # made typing a silent no-op, the opposite of the
-                                # intent. Keep the model binding.
-                                search_in.on('focus', lambda e: _set_search_focus(True))
-                                search_in.on('blur', lambda e: _set_search_focus(False))
-                                search_in.on_value_change(
-                                    lambda e: set_measured_filter(
-                                        backend, e.value, cards_box, info_label))
                             else:
                                 _column_bodies[status] = col_body
                                 build_column_body(backend, status, col_body)
@@ -317,11 +337,12 @@ def set_measured_filter(backend: Backend, value, cards_box, info_label):
 def render_measured(backend: Backend, cards_box, info_label, height_ref=None):
     """Gemessene Karten: die letzten N, gefiltert, neueste oben."""
     base = measured_rows(backend)                       # schon auf N begrenzt
-    shown = filter_measured(backend, base, _measured_filter)
+    # The global header search applies here too - one query, every column.
+    shown = filter_measured(backend, base, _global_filter or _measured_filter)
     total = len([r for r in backend.uploads
                  if backend.display_status(r['upload_id'], r['has_result']) == 'measured'])
     parts = [f'{_("showing_last")} {len(base)} {_("of")} {total}']
-    if _measured_filter.strip():
+    if (_global_filter or _measured_filter).strip():
         parts.append(f'{len(shown)} {_("matches")}')
     info_label.set_text(' · '.join(parts))
     cards_box.clear()
@@ -335,21 +356,49 @@ def render_measured(backend: Backend, cards_box, info_label, height_ref=None):
 
 
 def build_column_header(backend: Backend, status: str):
+    """Column title with its one action on the right.
+
+    The action sits where the sample lives: "assign" in the column of samples
+    waiting for a position, "sequence" in the pan column. It used to sit in the
+    column body as a full-width button, which competed with the cards and made
+    the pan column look like a form instead of a place.
+
+    Disabled rather than absent when there is nothing to do: a missing button
+    leaves the operator wondering whether he is in the wrong place. The tooltip
+    carries the reason.
+
+    The occupancy progress bar is gone from here - filling the pan is visible
+    from the cards and the slot badge on each one, and a bar in the header
+    competed with the title for attention.
+    """
     rows = column_rows(backend, status)
     color = STATUS_COLORS[status]
-    total = pan_count(backend)
-    with ui.row().classes('items-center gap-2 px-1 w-full min-w-0') \
+    with ui.row().classes('items-center gap-2 px-1 w-full min-w-0 flex-nowrap') \
             .on('click', lambda s=status: set_active_column(s)):
         ui.badge(len(rows)).props(f'color={color}').classes('text-xs shrink-0')
         ui.label(column_header(backend.config, status)).classes(
-            'font-bold text-sm flex-1 min-w-0 break-words tga-title')
-        if status == 'assigned':
-            filled = sum(1 for r in backend.uploads
-                         if backend.slot_for(r['upload_id']))
-            ui.linear_progress(value=min(1.0, filled / max(1, total)), show_value=False) \
-                .classes('w-16 shrink-0').props('color=deep-purple')
-            ui.label(f'{filled}/{total}').classes('text-xs text-grey-6 tga-sub shrink-0')\
-                .tooltip(f"{_('slots_external_hint')}: {internal_slot_range(backend.config) or '-'}")
+            'font-bold text-sm flex-1 min-w-0 truncate tga-title')
+        if status == 'received' and on_assign_slots:
+            waiting = len(rows)
+            btn = ui.button(_('assign_slots_short'), on_click=on_assign_slots) \
+                .props('flat dense no-caps size=sm')\
+                .classes('text-xs shrink-0 tga-col-action')
+            if not waiting:
+                btn.props('disable')
+                btn.tooltip(_('assign_slots_nothing'))
+            else:
+                btn.tooltip(_('assign_slots'))
+        elif status == 'assigned' and on_download_pan:
+            pan_ids = backend.pan_upload_ids() if hasattr(backend, 'pan_upload_ids') else []
+            count = len(pan_ids)
+            btn = ui.button(_('download_pan_short'), on_click=on_download_pan) \
+                .props('flat dense no-caps size=sm')\
+                .classes('text-xs shrink-0 tga-col-action')
+            if not count:
+                btn.props('disable')
+                btn.tooltip(_('download_pan_nothing'))
+            else:
+                btn.tooltip(_('download_pan_hint'))
 
 
 def set_active_column(status: str):
@@ -368,28 +417,6 @@ def build_column_body(backend: Backend, status: str, col_body=None):
         ctx = None  # use the ambient slot (during initial build)
 
     if status == 'assigned':
-        # The slot button lives here as well as in the action bar: the action bar
-        # only shows up with a selection, and the lab wants one button that puts
-        # every waiting sample into the pan (no selection needed).
-        if on_assign_slots:
-            ui.button(_('assign_slots'), on_click=on_assign_slots) \
-                .props('flat dense no-caps').classes('text-xs self-start tga-sub px-1') \
-                .tooltip(f"{_('slots_external_hint')}: {internal_slot_range(backend.config) or '-'}")
-        # One .tseq for everything on the pan, without selecting anything. The
-        # operator works in pans, not in selections: what is in the instrument is
-        # exactly what belongs in the run, and asking him to tick the same cards
-        # first made the batch a test of the selection.
-        pan_ids = backend.pan_upload_ids() if hasattr(backend, 'pan_upload_ids') else []
-        if on_download_pan:
-            count = len(pan_ids)
-            btn = ui.button(_('download_pan').format(n=count) if count else _('download_pan_empty'),
-                            on_click=on_download_pan) \
-                .props('flat dense no-caps').classes('text-xs self-start px-1')
-            if not count:
-                # A greyed button with no reason reads as broken; enabled, the
-                # handler answers with what is missing.
-                btn.props(remove='disable')
-            btn.tooltip(_('download_pan_hint'))
         # The pan column uses the same date order as every other column: a
         # sample's position must not jump when it gets or loses a slot (DIT-287).
         for r in column_rows(backend, status):
