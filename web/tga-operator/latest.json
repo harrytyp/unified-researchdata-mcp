@@ -1,9 +1,9 @@
 {
-  "version": "1.5.8",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.8/TGA_Operator.exe",
-  "sha256": "48586a379b123f022741d0fc2ee8c575a58006fc66023133cd13b2b4e67926f0",
-  "size": 41542897,
-  "notes": "Tab-Wechsel zwischen Board, List und Settings nicht mehr traege. Ursache war der Hintergrund-Watcher, der alle 15 s eine komplette Ergebnisdatei (120 MB) parste. Antwortzeit auf einen Tab-Klick 1958 ms -> 29 ms, Inhalt sichtbar 2323 ms -> 395 ms.",
+  "version": "1.5.9",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.9/TGA_Operator.exe",
+  "sha256": "835436a6c368c4008d1a7379ecc306a5ead3fe7e9451b8c20b8697ff8d3b9a68",
+  "size": 41541953,
+  "notes": "Seitenwechsel ist sofort da: die Slide-Animation kostete 18 Frames (~300 ms). Abgeschaltet. Gemessen im Browser: Median 338 ms -> 17 ms, Maximum 415 ms -> 46 ms. Die Panels werden wiederverwendet, nichts wird beim Wechsel neu aufgebaut.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.8"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.9"
 }
