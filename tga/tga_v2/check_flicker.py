@@ -88,9 +88,8 @@ with sync_playwright() as pw:
       b.click();
       return true;
     })()""")
-    if not clicked:
-        print("  (refresh button not found)")
-    page.wait_for_timeout(6000)
+    print(f"  refresh button clicked: {clicked}")
+    page.wait_for_timeout(7000)
     page.wait_for_timeout(6000)
     manual_marked = marked(page)
     print(f"manual refresh : {manual_marked} of {before} cards survived "
