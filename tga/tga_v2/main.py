@@ -1578,7 +1578,14 @@ async def watcher_tick_async():
         print(f'[watcher] {type(e).__name__}: {e}', flush=True)
         return
     try:
-        build_log_body()
+        # Rebuilding the log means tearing down and recreating up to 200 labels.
+        # Doing that on every 15 s tick, changed or not, was the last half-second
+        # of loop stall: the log only grows when a line is appended.
+        seen = len(backend.log_lines)
+        if seen != _last_paint.get("log_len") or _last_paint.get("log_dirty"):
+            _last_paint["log_len"] = seen
+            _last_paint["log_dirty"] = False
+            build_log_body()
         changed = bool(changed)
         if changed:
             redraw_if_not_searching()

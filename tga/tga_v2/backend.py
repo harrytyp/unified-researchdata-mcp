@@ -4,6 +4,7 @@ Contains: config, sample status, entry metadata helpers, slot assignment
 (filename stage), and the TRIOS export folder watcher.
 All state lives in a single Backend instance owned by the UI.
 """
+import re
 import json
 import os
 import threading
@@ -114,6 +115,54 @@ def load_config():
         except Exception:
             return dict(DEFAULT_CONFIG)
     return dict(DEFAULT_CONFIG)
+
+
+def _json_head(path, head_bytes=262144, tail_bytes=262144):
+    """The small top-level fields of a TRIOS result, without parsing Results.
+
+    TRIOS result files reach hundreds of megabytes and almost all of it is the
+    ``Results`` block. The watcher needs only ``StartTime`` and ``Sample.Name``,
+    yet it parsed the whole document: ~0.65 s per 120 MB file, every 15 s, on
+    the event loop's own thread - that is what made switching tabs stall for
+    seconds.
+
+    Neither end alone is enough, and this is not obvious: ``Sample`` is near the
+    start, but ``StartTime`` sits at 119.9 MB of a 120 MB file, right after the
+    measurement data and before the ``Log``. A prefix read therefore returned
+    nothing for the real file. So this reads both ends cheaply and takes the
+    fields from a regex over them - the fields are short scalars, and a wrong
+    answer only means the caller's full parse runs (the fallback is kept).
+
+    Returns {} when nothing usable is found.
+    """
+    found = {}
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            head = f.read(head_bytes)
+            tail = b''
+            if size > head_bytes:
+                f.seek(max(head_bytes, size - tail_bytes))
+                tail = f.read()
+        text = head.decode('utf-8', 'replace')
+        if tail:
+            text += tail.decode('utf-8', 'replace')
+
+        match = re.search(r'"StartTime"\s*:\s*"([^"]{0,40})"', text)
+        if match:
+            found['StartTime'] = match.group(1)
+
+        # Sample.Name must be anchored to the "Sample" block: "Name" also appears
+        # under Procedure and inside unit objects, and a bare search picked the
+        # wrong one ("PB" from an operator record) on the real file.
+        block = re.search(r'"Sample"\s*:\s*\{(.{0,800}?)\n\s*\}', text, re.S)
+        if block:
+            name = re.search(r'"Name"\s*:\s*"([^"]{0,200})"', block.group(1))
+            if name:
+                found['Sample'] = {'Name': name.group(1)}
+    except Exception:
+        return found
+    return found
 
 
 def save_config(cfg):
@@ -1908,9 +1957,10 @@ class Backend:
         if str(fname).lower().endswith('.json'):
             # Sample-name fallback: read Sample.Name from the JSON header
             try:
-                import json as _json
-                with open(export_dir / fname, encoding='utf-8-sig') as f:
-                    d = _json.load(f)
+                d = _json_head(export_dir / fname)
+                if not isinstance(d.get('Sample'), dict):
+                    with open(export_dir / fname, encoding='utf-8-sig') as f:
+                        d = json.load(f)
                 sname = ((d.get('Sample') or {}).get('Name') or '').strip()
                 if sname:
                     # Registration order, not display order: a sample-name
@@ -1927,9 +1977,12 @@ class Backend:
         so re-measurements of the same sample don't overwrite each other.
         Falls back to the plain filename."""
         try:
-            import json as _json
-            with open(export_dir / fname, encoding='utf-8-sig') as f:
-                d = _json.load(f)
+            # Header first: parsing the whole file costs seconds on a large
+            # result and this runs every watcher tick.
+            d = _json_head(export_dir / fname)
+            if 'StartTime' not in d:
+                with open(export_dir / fname, encoding='utf-8-sig') as f:
+                    d = json.load(f)
             start = (d.get('StartTime') or '').replace(':', '').replace('T', '_')
             start = start[:15]
             if start:
