@@ -1,9 +1,9 @@
 {
-  "version": "1.5.7",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.7/TGA_Operator.exe",
-  "sha256": "a1dbecd0f10c24fc48e632d43cc5db6de75d92d1deb51368b090099dcc24af03",
-  "size": 41541729,
-  "notes": "Kein Flackern mehr: das Board zeichnet nur noch neu, wenn sich die Karten tatsaechlich aendern. Kein Selbst-Neuladen mehr (die Seite lud bisher etwa alle 50 s von selbst neu). Der Refresh-Knopf zeichnet weiterhin sofort neu. Gemessen: Median 18 ms bei laufenden Hintergrund-Timern, kein Ausschlag ueber 1 s.",
+  "version": "1.5.8",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.8/TGA_Operator.exe",
+  "sha256": "48586a379b123f022741d0fc2ee8c575a58006fc66023133cd13b2b4e67926f0",
+  "size": 41542897,
+  "notes": "Tab-Wechsel zwischen Board, List und Settings nicht mehr traege. Ursache war der Hintergrund-Watcher, der alle 15 s eine komplette Ergebnisdatei (120 MB) parste. Antwortzeit auf einen Tab-Klick 1958 ms -> 29 ms, Inhalt sichtbar 2323 ms -> 395 ms.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.7"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.8"
 }
