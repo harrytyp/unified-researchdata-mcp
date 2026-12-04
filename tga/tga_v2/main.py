@@ -369,6 +369,35 @@ def redraw_all():
     update_action_bar()
 
 
+_last_paint: dict = {}
+
+
+def _paint_fingerprint(rows):
+    """What a redraw would actually put on screen, as a comparable value.
+
+    The 30 s timer used to rebuild the board unconditionally. On an idle screen -
+    the normal state of a lab PC - nothing had changed, so every tick tore the
+    cards down and rebuilt them: visible flicker, lost drag state and a wasted
+    full UI round trip. Comparing a cheap fingerprint first turns that into a
+    no-op.
+
+    Only fields the cards render go in: the upload id, its slot, and the summary
+    the card prints. Deliberately not the whole row - a timestamp that changes
+    without changing the picture must not trigger a redraw.
+    """
+    out = []
+    for row in rows or []:
+        summary = row.get('summary') if isinstance(row.get('summary'), dict) else {}
+        out.append((
+            row.get('upload_id'),
+            row.get('slot'),
+            row.get('status'),
+            row.get('trios_name'),
+            tuple(sorted((str(k), str(v)) for k, v in summary.items())),
+        ))
+    return tuple(out)
+
+
 def redraw_if_not_searching():
     """Rebuild, but keep the typed search and its focus.
 
@@ -379,6 +408,20 @@ def redraw_if_not_searching():
     where they are.
     """
     import ui_board
+    # Cheap guard: an unchanged board is not redrawn at all. The manual refresh
+    # passes its own flag because the operator asked for it and wants the
+    # feedback even when nothing changed.
+    fingerprint = _paint_fingerprint(backend.uploads)
+    # `force` is a one-shot: a manual refresh sets it, this call consumes it.
+    # Checking it BEFORE resetting is what makes it work - and it has to be
+    # read before the comparison, or a forced repaint would be skipped once and
+    # land on the next tick instead.
+    forced = bool(_last_paint.get('force'))
+    if _last_paint.get('fp') == fingerprint and not forced:
+        update_action_bar()
+        return
+    _last_paint['fp'] = fingerprint
+    _last_paint['force'] = False
     if not ui_board.search_active():
         redraw_all()
         return
@@ -424,6 +467,9 @@ async def do_refresh(manual: bool = True):
         # Uploads" is noise on a lab screen. Manual refresh keeps it.
         if manual:
             ui.notify(_('refresh_done').format(n=len(rows)), type='positive')
+            # A manual refresh always repaints: the operator pressed the button
+            # and expects to see something happen, even when the data is equal.
+            _last_paint['force'] = True
         redraw_if_not_searching()
     except RuntimeError as e:
         # client deleted (page closed/reloaded) — timers must not crash
@@ -729,7 +775,14 @@ def pick_tri_file():
 def build_log_body():
     if 'log_container' not in refs:
         return
+    # The container can be cleared fine while the CLIENT is already gone (a
+    # closed tab, a reload), and then every element built below raises
+    # "Client has been deleted" - which escaped as a warning storm on the
+    # 15 s watcher and made the page reload itself. Check the client first.
     try:
+        client = getattr(refs['log_container'], 'client', None)
+        if client is not None and getattr(client, 'is_deleted', False):
+            return
         refs['log_container'].clear()
     except RuntimeError:
         return  # client deleted
