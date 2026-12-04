@@ -1447,7 +1447,12 @@ def build_board_shell():
                     .props('flat dense no-caps') \
                     .classes('tga-signout-btn') \
                     .tooltip(_('op_signout'))
-            with ui.tab_panels(tabs, value=tab_board).classes('w-full flex-1 min-h-0'):
+            # animated=False: the slide transition cost ~18 frames (~300 ms) on
+            # every switch, and on a lab PC that reads as "it hangs". Nothing
+            # here needs the animation - the panels are kept alive, so the
+            # swap is a visibility flip.
+            with ui.tab_panels(tabs, value=tab_board, animated=False,
+                               keep_alive=True).classes('w-full flex-1 min-h-0'):
                 with ui.tab_panel(tab_board):
                     refs['board_container'] = ui.column().classes('w-full')
                 with ui.tab_panel(tab_list):
