@@ -1,9 +1,9 @@
 {
-  "version": "1.5.9",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.5.9/TGA_Operator.exe",
-  "sha256": "835436a6c368c4008d1a7379ecc306a5ead3fe7e9451b8c20b8697ff8d3b9a68",
-  "size": 41541953,
-  "notes": "Seitenwechsel ist sofort da: die Slide-Animation kostete 18 Frames (~300 ms). Abgeschaltet. Gemessen im Browser: Median 338 ms -> 17 ms, Maximum 415 ms -> 46 ms. Die Panels werden wiederverwendet, nichts wird beim Wechsel neu aufgebaut.",
+  "version": "1.6.0",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.0/TGA_Operator.exe",
+  "sha256": "db3bdefc462a2c85bebd5650d3f4c398b8c8948ed77c2cf3dd566003669b6ede",
+  "size": 41543548,
+  "notes": "Kopfzeile aufgeraeumt: eine Suche fuer das ganze Board (filtert alle Spalten gleichzeitig) statt nur fuer Measured. Zaehler neben Refresh entfernt. \"Zuteilen\" und \"Sequenz\" klein im Kopf der jeweiligen Spalte statt breiter Knoepfe zwischen Titel und Karten; ausgegraut mit Begruendung, wenn nichts zu tun ist.",
   "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.5.9"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.0"
 }
