@@ -1,9 +1,9 @@
 {
-  "version": "1.6.0",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.0/TGA_Operator.exe",
-  "sha256": "db3bdefc462a2c85bebd5650d3f4c398b8c8948ed77c2cf3dd566003669b6ede",
-  "size": 41543548,
-  "notes": "Kopfzeile aufgeraeumt: eine Suche fuer das ganze Board (filtert alle Spalten gleichzeitig) statt nur fuer Measured. Zaehler neben Refresh entfernt. \"Zuteilen\" und \"Sequenz\" klein im Kopf der jeweiligen Spalte statt breiter Knoepfe zwischen Titel und Karten; ausgegraut mit Begruendung, wenn nichts zu tun ist.",
-  "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.0"
+  "version": "1.6.1",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.1/TGA_Operator.exe",
+  "sha256": "1de6e11ab215f54813ac98be842e358851418f694e0661209fd3fd0cfb9746e5",
+  "size": 41542566,
+  "notes": "Behebt 1.6.0: die Kopfzeile hat die Tabs verdeckt - List, Settings und Log waren bei gedraengtem Platz nicht sichtbar. Tabs behalten jetzt ihre Breite, das Suchfeld gibt zuerst nach. Geprueft von 1600 bis 700 px.",
+  "mandatory": true,
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.1"
 }
