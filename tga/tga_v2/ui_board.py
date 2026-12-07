@@ -176,9 +176,11 @@ def global_filter() -> str:
 
 def build_global_search(on_change) -> None:
     """The one search field, in the header, above all columns."""
+    # Flexible width with a floor: the header must never squeeze the tabs away,
+    # so the search field gives way first (min 10rem, grows to 22rem).
     field = ui.input(placeholder=_('search_all_placeholders')) \
         .props('dense outlined clearable debounce=250') \
-        .classes('w-72 tga-global-search')
+        .classes('tga-global-search flex-1 min-w-[10rem] max-w-[22rem]')
     field.on('focus', lambda e: _set_search_focus(True))
     field.on('blur', lambda e: _set_search_focus(False))
     field.on_value_change(lambda e: on_change(e.value))

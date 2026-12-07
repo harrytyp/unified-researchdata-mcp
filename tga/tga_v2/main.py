@@ -1432,7 +1432,10 @@ def build_board_shell():
                     ui.label(str(backend.current_operator() or '')).classes(
                         'text-sm font-bold tga-title tga-operator-name '
                         'truncate max-w-[18rem]')
-                with ui.tabs().classes('flex-0 min-w-0 flex-nowrap') as tabs:
+                # The tab strip keeps its natural width: shrinking it hid
+                # List/Settings/Log behind the search field as soon as the header
+                # got tight. The search field is the flexible part instead.
+                with ui.tabs().classes('flex-none flex-nowrap') as tabs:
                     tab_board = ui.tab(_('tab_board'), icon='view_kanban')
                     tab_list = ui.tab(_('tab_list'), icon='view_list')
                     tab_settings = ui.tab(_('tab_settings'), icon='settings')
@@ -1442,6 +1445,7 @@ def build_board_shell():
                 refs['search_global'] = ui_board.build_global_search(
                     lambda value: ui_board.set_global_filter(
                         backend, value, refs.get('board_container')))
+                refs['search_global'].classes('ml-auto')
                 # Update + sync indicators used to sit in the title band; keep
                 # them in the toolbar so the banner and spinner still appear.
                 refs['update_box'] = ui.row().classes('items-center gap-2')
