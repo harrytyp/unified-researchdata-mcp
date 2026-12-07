@@ -1285,7 +1285,7 @@ def toggle_detail(open_state=None):
     else:
         refs['detail_open'] = bool(open_state)
     refs['detail_col'].set_visibility(refs['detail_open'])
-    icon = 'chevron_right' if refs['detail_open'] else 'chevron_left'
+    icon = 'view_sidebar' if refs['detail_open'] else 'view_sidebar'
     if 'btn_detail' in refs:
         refs['btn_detail'].props(f'icon={icon}')
 
@@ -1445,13 +1445,22 @@ def build_board_shell():
                 refs['search_global'] = ui_board.build_global_search(
                     lambda value: ui_board.set_global_filter(
                         backend, value, refs.get('board_container')))
-                refs['search_global'].classes('ml-auto')
+                # No ml-auto: the search belongs with the navigation, not glued
+                # to the action icons. The flexible gap sits between search and
+                # actions instead of between tabs and search.
+                refs['search_global'].classes('ml-2')
+                # Actions sit flush right: without this the header ended 60-100 px
+                # short of the edge and read as left-heavy.
+                ui.element('div').classes('flex-1')
                 # Update + sync indicators used to sit in the title band; keep
                 # them in the toolbar so the banner and spinner still appear.
                 refs['update_box'] = ui.row().classes('items-center gap-2')
                 refs['sync_box'] = ui.row().classes('items-center gap-2')
+                # A bare chevron among the actions read as "go back" - it opens
+                # the detail panel. A panel icon says what it does, and the
+                # tooltip names it.
                 refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
-                    .props('icon=chevron_right flat round dense') \
+                    .props('icon=view_sidebar flat round dense') \
                     .tooltip('Detail-Panel ein/aus')
                 refs['btn_refresh'], refs['refresh_tip'] = \
                     ui_board.build_refresh_button(
@@ -1492,7 +1501,7 @@ def build_board_shell():
     if not refs.get('detail_open', False):
         refs['detail_col'].set_visibility(False)
         if 'btn_detail' in refs:
-            refs['btn_detail'].props('icon=chevron_left')
+            refs['btn_detail'].props('icon=view_sidebar')
 
     # Action bar (footer, hidden until selection)
     with ui.footer() as footer:

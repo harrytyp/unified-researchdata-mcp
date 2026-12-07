@@ -176,11 +176,24 @@ def global_filter() -> str:
 
 def build_global_search(on_change) -> None:
     """The one search field, in the header, above all columns."""
-    # Flexible width with a floor: the header must never squeeze the tabs away,
-    # so the search field gives way first (min 10rem, grows to 22rem).
-    field = ui.input(placeholder=_('search_all_placeholders')) \
+    # The magnifier is what makes it read as a search field rather than an
+    # empty box - without it the placeholder was the only clue. clearable
+    # adds the x that appears once something is typed, so one click empties
+    # the filter instead of selecting and deleting.
+    #
+    # Width: flexible with a floor, because the header must never squeeze the
+    # tab strip away - the field gives way first (10rem .. 22rem).
+    # prefix= gives the magnifier inside the field (ui.input has no icon prop;
+    # passing one silently did nothing, which is why the field still looked
+    # like a plain box). clearable adds the x once something is typed.
+    field = ui.input(placeholder=_('search_all_placeholders'), prefix='') \
         .props('dense outlined clearable debounce=250') \
         .classes('tga-global-search flex-1 min-w-[10rem] max-w-[22rem]')
+    try:
+        with field.add_slot('prepend'):
+            ui.icon('search').classes('text-base opacity-60')
+    except Exception as exc:  # noqa: BLE001 - a missing icon is cosmetic
+        print(f'[search] icon: {type(exc).__name__}: {exc}', flush=True)
     field.on('focus', lambda e: _set_search_focus(True))
     field.on('blur', lambda e: _set_search_focus(False))
     field.on_value_change(lambda e: on_change(e.value))
