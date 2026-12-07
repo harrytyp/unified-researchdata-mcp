@@ -1,7 +1,41 @@
-@layer overrides {
+/* Unlayered on purpose: NiceGUI puts quasar_importants AFTER the overrides
+ * layer, so anything inside @layer overrides loses to Quasar's own
+ * !important rules (that is why the header buttons stayed blue). An
+ * unlayered stylesheet outranks every layer. */
+/* ── Surface scale ──────────────────────────────────────────────────────
+ * Measured before this: six different greys in one window - page #121212,
+ * column #1e1e1e, card #252525, chip #252525, active tab #2c2c2c and input
+ * #1a1a1a. Nothing was wrong on its own; together they read as "the colours
+ * do not go together". Five steps now, each with exactly one job:
+ *
+ *   --tga-page     #121212  the window
+ *   --tga-well     #161616  a column (a recess in the page)
+ *   --tga-surface  #1e1e1e  anything that sits ON the page: card, chip,
+ *                           tab strip, action group, field
+ *   --tga-raised   #2a2a2a  the active tab, hover states
+ *   --tga-line     #2a2a2a  1 px borders
+ *
+ * Every control in the header uses --tga-surface with an 8 px radius and the
+ * same 11 px side padding, so the row has one look instead of three.
+ */
+:root {
+    --tga-page: #121212;
+    --tga-well: #161616;
+    --tga-surface: #1e1e1e;
+    --tga-raised: #2a2a2a;
+    --tga-line: #2a2a2a;
+    --tga-text: #e5e5e5;
+    --tga-muted: #a1a1a1;
+}
+
+
+
 /* TGA Operator — dark mode via Quasar's body.body--dark class.
  * NiceGUI toggles Quasar dark mode, NOT Tailwind's .dark class, so
  * Tailwind `dark:` variants never apply. These rules cover everything. */
+
+
+
 
 
 /* ── Header: ONE shape language ─────────────────────────────────────────
@@ -19,6 +53,8 @@
     border-bottom: 1px solid #e4e6eb;
     background: #ffffff;
 }
+
+
 
 /* Who is working - a quiet pill, not a badge with a border */
 .tga-who {
@@ -40,46 +76,21 @@
     flex: none;
 }
 .tga-who-name {
-    font-size: 12.5px;
+    font-size: 13.5px;
     font-weight: 600;
     line-height: 1;
 }
 
+
+
 /* Tabs: same height and radius as every other control in the row. The
  * Quasar underline indicator is replaced by a filled pill, which is what
  * makes the active tab readable at a glance without a 72 px tall strip. */
-.tga-tabs {
-    min-height: 34px;
-}
-.tga-tabs .q-tab {
-    height: 34px;
-    min-height: 34px;
-    padding: 0 12px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 500;
-    color: #4b5563;
-    transition: background-color .12s, color .12s;
-}
+.tga-actions .q-btn:hover,
 .tga-tabs .q-tab:hover {
-    background: #f3f4f6;
-    color: #111827;
+    background: #ffffff;
+    color: #111827 !important;
 }
-.tga-tabs .q-tab--active {
-    background: #f1f3f6;
-    color: #111827;
-    font-weight: 600;
-}
-.tga-tabs .q-tab__indicator {
-    display: none;
-}
-.tga-tabs .q-tab__icon {
-    font-size: 15px;
-}
-.tga-tabs .q-tabs__content--align-justify .q-tab {
-    flex: none;
-}
-
 /* Search: the mock's field, not a Quasar outlined input. Soft surface,
  * 1 px border, 8 px radius, accent ring on focus - and no 2 px bottom
  * line, which is what made the default field look like a form control. */
@@ -92,7 +103,11 @@
     height: 34px;
     min-height: 34px;
     border-radius: 8px;
-    background: #fbfbfc;
+    /* #ffffff, not #fbfbfc: that near-white was a third surface value
+     * between the grey groups (#f3f4f6) and the white active pill, and it
+     * read as "almost white but not quite". A field is either raised
+     * (white) or it is not; the border already marks it as an input. */
+    background: #ffffff;
     padding: 0 11px;
 }
 .tga-global-search .q-field__control:before {
@@ -138,23 +153,41 @@
     color: #9ca3af;
 }
 
+
+
 /* Actions: flat icon buttons, same 8 px radius. No mix of round and
- * rectangle - the row reads as one group now. */
-.tga-actions {
-    align-items: center;
-    gap: 2px;
+ * rectangle - the row reads as one group now.
+ *
+ * !important is not decoration: Quasar puts text-primary on the sign-out
+ * button, which sets the BLUE foreground, and plain .q-btn rules lose to it.
+ * That is exactly the "each element has its own colour" report - one control
+ * stayed blue while its neighbours were neutral. Colour and font are now
+ * declared once for every control in the row, so none can keep its own. */
+/* The action group gets a surface of its own, like the operator pill. Without
+ * one, three bare icons sat next to two grey pills and read as "unfinished" -
+ * not because the icons were wrong, but because they had no container while
+ * everything beside them did. One segment group, same radius as the pills,
+ * its buttons one step lighter inside it. */
+/* Every clickable thing in the top row, on one colour. !important is not
+ * decoration: Quasar puts text-primary (blue) on the sign-out button and a
+ * primary colour on the refresh button. The label inside already inherited the
+ * right grey, so the buttons LOOKED fine while their own computed colour was
+ * still blue - which is what broke the hover state and made the right side feel
+ * different from the left. Setting the colour on the button itself fixes both. */
+.tga-topbar .q-btn,
+.tga-topbar .q-btn .q-icon,
+.tga-topbar .q-btn .q-focus-helper,
+.tga-topbar .q-btn__content {
+    color: #4b5563 !important;
+    background-color: transparent !important;
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
 }
-.tga-actions .q-btn {
-    height: 34px;
-    min-height: 34px;
-    border-radius: 8px;
-    padding: 0 10px;
-    color: #4b5563;
-    font-size: 12.5px;
-}
-.tga-actions .q-btn:hover {
-    background: #f3f4f6;
-    color: #111827;
+.tga-topbar .q-btn:hover,
+.tga-topbar .q-btn:hover .q-icon {
+    color: #111827 !important;
 }
 .tga-actions .q-btn .q-icon {
     font-size: 17px;
@@ -163,20 +196,66 @@
     gap: 6px;
 }
 
+
+
 body.body--dark {
-    background-color: #121212;
+    background-color: var(--tga-page);
 }
 
-/* Board column backgrounds */
+
+
+/* Columns carried Tailwind's rounded-xl (12 px) while every control and card
+ * used 8 px - one shape language means one radius. */
+/* Two surface values for the whole window: #f3f4f6 for a recess or group and
+ * #ffffff for what sits on it. The column used Tailwind's gray-100
+ * (oklch(0.967 0.003 264.542)) - almost the same grey as the header groups,
+ * but not the same value. That kind of near-miss reads as sloppy without
+ * being nameable, which is exactly what was reported. */
+.tga-col {
+    background-color: #f3f4f6 !important;
+    border-radius: 8px !important;
+}
 body.body--dark .tga-col {
-    background-color: #1e1e1e !important;
+    background-color: var(--tga-well) !important;
 }
 
-/* Cards */
-body.body--dark .tga-card {
-    background-color: #252525 !important;
-    border-color: #3a3a3a !important;
+
+
+/* Cards. The card used to carry Tailwind's bg-white / border / shadow, which
+ * meant dark mode had to beat a utility class for every one of them - and it
+ * kept losing (a white card with light grey text is unreadable, which is
+ * exactly what was reported). The card now owns its whole appearance here, so
+ * there is no second opinion to fight: one rule, both themes. */
+.tga-card {
+    background-color: #ffffff;
+    border: 1px solid #e4e6eb;
+    border-radius: 8px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+    transition: box-shadow .15s, border-color .15s;
 }
+.tga-card:hover {
+    box-shadow: 0 3px 8px -2px rgba(16, 24, 40, 0.14);
+}
+.tga-card.tga-selected {
+    border-color: #22c55e;
+    box-shadow: 0 0 0 1px #22c55e;
+}
+body.body--dark .tga-card {
+    background-color: var(--tga-surface);
+    border-color: var(--tga-line);
+    color: #e5e5e5;
+    box-shadow: none;
+}
+body.body--dark .tga-card:hover {
+    background-color: var(--tga-raised);
+    border-color: #3a3a3a;
+}
+body.body--dark .tga-card.tga-selected {
+    border-color: #22c55e;
+    box-shadow: 0 0 0 1px #22c55e;
+}
+
+
 
 /* Text */
 body.body--dark .tga-title {
@@ -189,6 +268,8 @@ body.body--dark .tga-muted {
     color: #6b7280 !important;
 }
 
+
+
 /* List rows */
 body.body--dark .tga-row {
     border-bottom-color: #2f2f2f !important;
@@ -197,38 +278,47 @@ body.body--dark .tga-row:hover {
     background-color: #1a1a1a !important;
 }
 
+
+
 /* Slot badges + selection borders stay colored in dark mode */
 body.body--dark .tga-selected {
     border-color: #22c55e !important;
 }
+
+
 
 /* Header switch visibility on dark header */
 body.body--dark .q-switch__label {
     color: #ffffff !important;
 }
 
+
+
 /* Tabs */
-body.body--dark .q-tab {
-    color: #ffffff !important;
-}
-body.body--dark .q-tab__label,
-body.body--dark .q-tab__icon {
-    color: #ffffff !important;
-}
+/* The tab strip's own content box painted #1a1a1a behind the tiles while the
+ * action group sat on --tga-surface - two different greys in one row, which is
+ * why the tabs never matched the buttons no matter what colour I gave them. It
+ * is transparent now: .tga-tabs owns the surface for both sides. */
 body.body--dark .q-tabs__content {
-    background-color: #1a1a1a;
+    background-color: transparent;
 }
+
+
 
 /* Tab panels / settings / log backgrounds */
 body.body--dark .q-tab-panel {
     background-color: #121212;
 }
 
+
+
 /* Settings cards */
 body.body--dark .q-card {
     background-color: #1e1e1e !important;
     color: #e5e5e5 !important;
 }
+
+
 
 /* Inputs in settings (dark) */
 body.body--dark .q-field__control {
@@ -238,12 +328,16 @@ body.body--dark .q-field__label {
     color: #9ca3af !important;
 }
 
+
+
 /* DIT-296: the blue title band is gone. The operator chip moved into the tab
  * toolbar, so it gets its own dark surface instead of the old white-on-blue
  * header styling (and the name uses .tga-title for readable light/dark text). */
 body.body--dark .tga-operator-chip {
     background-color: #252525 !important;
 }
+
+
 
 /* Board: NO horizontal scrolling inside the status columns — vertical
  * scroll only. Cards wrap (break-words) instead of overflowing; if content
@@ -259,6 +353,8 @@ body.body--dark .tga-operator-chip {
 .tga-col * {
     max-width: 100%;
 }
+
+
 
 /* ── Drag & drop feedback ──
  * A drag with no visible target leaves the operator guessing whether the drop
@@ -293,6 +389,8 @@ body.body--dark .tga-operator-chip {
     overflow-wrap: anywhere;
 }
 
+
+
 /* Short sample id on the card - the code the requester writes on the
  * crucible, so a physical sample can be matched to a request. */
 .tga-code {
@@ -306,27 +404,109 @@ body.body--dark .tga-code {
 }
 
 
+
+
+
+.tga-gs-flash {
+    outline: 2px solid #2563eb !important;
+    outline-offset: 2px;
+    border-radius: 8px;
+}
+/* ── Tailwind greys in dark mode ──────────────────────────────────────────
+ * The app uses Quasar's Tailwind helpers for secondary text and hairlines
+ * (text-grey-5/6/7, border-grey-2/3, bg-grey-2, bg-white). None of them has a
+ * dark counterpart - Quasar only ships the light values - so in dark mode they
+ * stayed dark grey on a dark surface: unreadable, and the one thing that made
+ * the theme look "broken" rather than "not applied". This block is the missing
+ * dark half for exactly those utilities; it is a colour remap, not new design.
+ */
+body.body--dark .text-grey-4 { color: #b4b4b4 !important; }
+body.body--dark .text-grey-5 { color: #a1a1a1 !important; }
+body.body--dark .text-grey-6 { color: #9a9a9a !important; }
+body.body--dark .text-grey-7 { color: #8c8c8c !important; }
+body.body--dark .bg-white {
+    background-color: var(--tga-surface) !important;
+}
+body.body--dark .bg-grey-2 {
+    background-color: var(--tga-surface) !important;
+}
+body.body--dark .bg-grey-1,
+body.body--dark .bg-grey-3 {
+    background-color: var(--tga-well) !important;
+}
+body.body--dark .border-grey-2,
+body.body--dark .border-grey-3,
+body.body--dark .border-grey-4 {
+    border-color: var(--tga-line) !important;
+}
+/* Status pills keep their meaning, they just need dark-friendly text. */
+body.body--dark .text-green-600,
+body.body--dark .text-green-7 {
+    color: #4ade80 !important;
+}
+body.body--dark .text-amber-7,
+body.body--dark .text-amber-8 {
+    color: #fbbf24 !important;
+}
+body.body--dark .text-red-6,
+body.body--dark .text-red-7 {
+    color: #f87171 !important;
+}
+/* ── Page frame ───────────────────────────────────────────────────────────
+ * NiceGUI puts every page's children in `.nicegui-content`, which carries a
+ * 1 rem gap and padding. The toolbar and the two panes have to meet edge to
+ * edge (the toolbar is full-bleed, the panes start right under it), so the
+ * default gap shows up as a stray band between them.
+ */
+.nicegui-content {
+    gap: 0 !important;              /* header sits flush on the pane row */
+    padding: 0 !important;
+}
+/* The topbar is full-bleed, so the page padding has to live on the panes
+ * instead - otherwise the board starts at x=0 and the first tab touches the
+ * window edge ("super wenig Platz nach links"). */
+.tga-panes {
+    padding: 20px 28px 24px;
+}
+@media (max-width: 1080px) {
+    .tga-panes { padding: 16px 18px 20px; }
+}
+
+
+
+/* ── Detail panel ─────────────────────────────────────────────────────────
+ * The panel is a sibling of the tab content, NOT part of it, so it starts at
+ * the top of the pane area and scrolls on its own. Before this it sat inside
+ * the left column and ran up level with the toolbar - the "geht oben in das
+ * Panel mit Abmelden rein" report.
+ */
+.tga-detail {
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+}
+.tga-detail::-webkit-scrollbar {
+    width: 8px;
+}
+.tga-detail::-webkit-scrollbar-thumb {
+    background: #d1d5db;
+    border-radius: 4px;
+}
+body.body--dark .tga-detail::-webkit-scrollbar-thumb {
+    background: #3a3a3a;
+}
+
+
+
 /* ── Header, dark: same shapes, dark surfaces ─────────────────────────── */
 body.body--dark .tga-topbar {
-    background: #121212;
-    border-bottom-color: #2a2a2a;
+    background: var(--tga-page);
+    border-bottom-color: var(--tga-line);
 }
 body.body--dark .tga-who {
-    background: #252525;
-}
-body.body--dark .tga-tabs .q-tab {
-    color: #a1a1a1 !important;
-}
-body.body--dark .tga-tabs .q-tab:hover {
-    background: #252525;
-    color: #ffffff !important;
-}
-body.body--dark .tga-tabs .q-tab--active {
-    background: #2c2c2c;
-    color: #ffffff !important;
+    background: var(--tga-surface);
 }
 body.body--dark .tga-global-search .q-field__control {
-    background: #1a1a1a;
+    background: var(--tga-surface);
 }
 body.body--dark .tga-global-search .q-field__control:before {
     border-color: #333333;
@@ -345,14 +525,15 @@ body.body--dark .tga-global-search .q-field__native,
 body.body--dark .tga-global-search .q-field__input {
     color: #e5e5e5 !important;
 }
-body.body--dark .tga-actions .q-btn {
+body.body--dark .tga-topbar .q-btn,
+body.body--dark .tga-topbar .q-btn .q-icon,
+body.body--dark .tga-topbar .q-btn__content {
     color: #a1a1a1 !important;
 }
-body.body--dark .tga-actions .q-btn:hover {
-    background: #252525;
+body.body--dark .tga-topbar .q-btn:hover,
+body.body--dark .tga-topbar .q-btn:hover .q-icon {
     color: #ffffff !important;
 }
-
 /* ── Header, narrow windows ─────────────────────────────────────────────
  * The row has to survive a small window without pushing the refresh button
  * out of the viewport (check_header_fit.py goes down to 700 px). The tabs
@@ -367,23 +548,532 @@ body.body--dark .tga-actions .q-btn:hover {
     .tga-topbar { gap: 6px; padding: 0 12px; }
     .tga-who { padding: 0 8px; }
     .tga-who-name { max-width: 6rem; }
-    .tga-tabs .q-tab { padding: 0 9px; }
-    .tga-global-search { min-width: 110px; }
+    .tga-global-search { min-width: 100px; }
+    .tga-gs-kbd { display: none; }
 }
-@media (max-width: 980px) {
-    /* Sign out keeps its icon, loses the word. !important is needed: the
-     * label is Tailwind's .block utility, and the utilities layer wins
-     * over @layer overrides regardless of specificity - the plain
-     * display:none silently did nothing and the button overflowed the
-     * viewport by 40 px. */
-    .tga-signout-btn .q-btn__content > span.block { display: none !important; }
-    .tga-signout-btn { padding: 0 8px; }
+@media (max-width: 1020px) {
+    /* Sign out and Refresh keep their icon and lose the word - the tooltip
+     * still names both. !important is needed because the label is Tailwind's
+     * .block utility, which beats a plain display:none regardless of layer. */
+    .tga-signout-btn .q-btn__content > span.block,
+    .tga-refresh-btn .q-btn__content > span.block { display: none !important; }
+    .tga-signout-btn,
+    .tga-refresh-btn { padding: 0 7px; }
 }
-@media (max-width: 900px) {
+@media (max-width: 940px) {
     .tga-open-folder-btn { display: none !important; }
 }
-@media (max-width: 850px) {
+@media (max-width: 820px) {
+    /* At this width every gap counts. The search keeps a usable 90 px, the
+     * tabs tighten to 6 px side padding, and the action group loses its own
+     * padding so the three icons fit inside the viewport. */
+    .tga-topbar { gap: 4px; padding: 0 8px; }
+    .tga-tabs .q-tab { padding: 0 6px; }
+    .tga-global-search { min-width: 90px; }
+    .tga-gswrap { min-width: 90px; }
+    .tga-actions { padding: 1px; gap: 0; }
+    .tga-actions .q-btn { padding: 0 5px; }
+}
+@media (max-width: 760px) {
+    /* 700 px is the smallest window the app has to survive. Below 760 the tab
+     * LABELS go and only the icons stay (each tab keeps its tooltip), which is
+     * ~67 px - exactly the amount that was missing. Removing the word is
+     * honest; letting the buttons spill out of the window was not. */
+    .tga-tabs .q-tab__label { display: none !important; }
+    .tga-tabs .q-tab { padding: 0 8px; min-width: 30px; justify-content: center; }
+}
+@media (max-width: 880px) {
     .tga-who-name { display: none; }
     .tga-who { padding: 0 9px; }
 }
+
+
+
+/* ── Global search: field + result dropdown (the mock's behaviour) ─────── */
+.tga-gswrap {
+    position: relative;
+    flex: 1 1 200px;
+    min-width: 140px;
+    max-width: 460px;
+}
+.tga-gs-icon {
+    font-size: 15px;
+    color: #9ca3af;
+}
+.tga-global-search.q-field--focused .tga-gs-icon {
+    color: #2563eb;
+}
+/* The shortcut hint sits in the field like the mock's kbd chip. */
+.tga-gs-kbd {
+    font-size: 10.5px;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 5px;
+    border: 1px solid #e2e4e9;
+    background: #ffffff;
+    color: #8b919c;
+    white-space: nowrap;
+}
+
+
+
+/* Result dropdown: a card under the field, not a Quasar menu - no arrow,
+ * no item hover bar, no menu shadow. */
+.tga-gs-sug {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    /* Width follows the field, with a floor: at a narrow window the field is
+     * only ~150 px and a 150 px result list is unusable. The floor is capped
+     * to the viewport so the dropdown can never reach outside it. (A fixed
+     * 340 px was wrong for the other reason - it was wider than the field.) */
+    min-width: min(300px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+    background: #ffffff;
+    border: 1px solid #e4e6eb;
+    border-radius: 11px;
+    box-shadow: 0 12px 32px -10px rgba(16, 24, 40, 0.20);
+    padding: 4px 0;
+    gap: 0;
+    z-index: 60;
+    max-height: 60vh;
+    overflow-y: auto;
+    /* No horizontal scrolling inside the dropdown: rows must fit the field's
+     * width. A horizontal scrollbar appeared and clipped the right-hand pill
+     * because the row carried a flexible spacer plus non-shrinking labels. */
+    overflow-x: hidden;
+}
+.tga-gs-head {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #9ca3af;
+    padding: 9px 12px 5px;
+}
+.tga-gs-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+    flex-wrap: nowrap;
+    font-size: 13px;
+    /* min-width 0 is what lets a flex child shrink below its content width -
+     * without it the long sample ids kept the row wider than the dropdown. */
+    min-width: 0;
+    overflow: hidden;
+}
+.tga-gs-row > * {
+    min-width: 0;
+}
+.tga-gs-row:hover {
+    background: #f6f7f9;
+}
+.tga-gs-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: #111827;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.tga-gs-pill {
+    font-size: 10.5px;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    background: #f1f3f6;
+    color: #5b6472;
+    white-space: nowrap;
+    flex: none;
+}
+.tga-gs-sub {
+    font-size: 11px;
+    color: #9ca3af;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+}
+
+
+
+/* Jump feedback. Two cues, because one is not enough after a search:
+ *   - a ring that pulses twice, so the eye lands on the target, and
+ *   - a short tint, which survives a busy background (a card next to five
+ *     other cards needs more than a 1 px outline).
+ * It runs for 1.6 s and is removed by the caller, never left on the element -
+ * a permanently marked card would look like a second state.
+ */
+.tga-flash {
+    animation: tga-flash-ring 1.6s ease-out;
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+    border-radius: 10px;
+    z-index: 1;
+}
+@keyframes tga-flash-ring {
+    0%   { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55),
+                      0 0 0 0 rgba(37, 99, 235, 0.35);
+           background-color: rgba(37, 99, 235, 0.14); }
+    40%  { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.28),
+                      0 0 0 2px rgba(37, 99, 235, 0.20);
+           background-color: rgba(37, 99, 235, 0.10); }
+    100% { box-shadow: 0 0 0 10px rgba(37, 99, 235, 0),
+                      0 0 0 3px rgba(37, 99, 235, 0);
+           background-color: rgba(37, 99, 235, 0); }
+}
+body.body--dark .tga-flash {
+    outline-color: #60a5fa;
+}
+body.body--dark .tga-flash {
+    animation-name: tga-flash-ring-dark;
+}
+@keyframes tga-flash-ring-dark {
+    0%   { box-shadow: 0 0 0 0 rgba(96, 165, 250, 0.60),
+                      0 0 0 0 rgba(96, 165, 250, 0.35);
+           background-color: rgba(96, 165, 250, 0.18); }
+    40%  { box-shadow: 0 0 0 6px rgba(96, 165, 250, 0.30),
+                      0 0 0 2px rgba(96, 165, 250, 0.22);
+           background-color: rgba(96, 165, 250, 0.12); }
+    100% { box-shadow: 0 0 0 10px rgba(96, 165, 250, 0),
+                      0 0 0 3px rgba(96, 165, 250, 0);
+           background-color: rgba(96, 165, 250, 0); }
+}
+
+
+
+body.body--dark .tga-gs-kbd {
+    background: #202020;
+    border-color: #333333;
+    color: #9ca3af;
+}
+body.body--dark .tga-gs-sug {
+    background: #1e1e1e;
+    border-color: #333333;
+    box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.6);
+}
+body.body--dark .tga-gs-row:hover {
+    background: #262626;
+}
+body.body--dark .tga-gs-name {
+    color: #f5f5f5;
+}
+body.body--dark .tga-gs-pill {
+    background: #2c2c2c;
+    color: #b0b0b0;
+}
+
+
+
+/* ── Sort control: same shape as the header controls ────────────────────
+ * It sat below the header as a tall bordered Quasar select with an outside
+ * label, which made it the one remaining element in a different language.
+ * 34 px, 8 px radius, the same soft surface - it belongs to the same family
+ * as the pills above it.
+ */
+.tga-sort-select {
+    min-width: 150px;
+}
+.tga-sort-select .q-field__control {
+    height: 34px;
+    min-height: 34px;
+    border-radius: 8px;
+    /* #ffffff, not #fbfbfc: that near-white was a third surface value
+     * between the grey groups (#f3f4f6) and the white active pill, and it
+     * read as "almost white but not quite". A field is either raised
+     * (white) or it is not; the border already marks it as an input. */
+    background: #ffffff;
+    padding: 0 11px;
+}
+.tga-sort-select .q-field__control:before {
+    border: 1px solid #e4e6eb;
+    border-radius: 8px;
+}
+.tga-sort-select:hover .q-field__control:before {
+    border-color: #d1d5db;
+}
+.tga-sort-select.q-field--focused .q-field__control:before {
+    border-color: #2563eb;
+}
+.tga-sort-select .q-field__control:after {
+    display: none;
+}
+.tga-sort-select .q-field__native,
+.tga-sort-select .q-field__input {
+    font-size: 13.5px;
+    color: #374151;
+    padding: 0;
+}
+body.body--dark .tga-sort-select .q-field__control {
+    background: var(--tga-surface);
+}
+body.body--dark .tga-sort-select .q-field__control:before {
+    border-color: #333333;
+}
+body.body--dark .tga-sort-select .q-field__native,
+body.body--dark .tga-sort-select .q-field__input {
+    color: #e5e5e5 !important;
+}
+body.body--dark .tga-sort-select .q-icon {
+    color: #9ca3af !important;
+}
+
+
+
+/* Status pills in the search dropdown carry the column colour, so a result
+ * row and the board say the same thing without reading the word. */
+.tga-gs-pill.tga-pill-amber {
+    background: #fef3c7;
+    color: #92400e;
+}
+.tga-gs-pill.tga-pill-sky {
+    background: #e0f2fe;
+    color: #075985;
+}
+.tga-gs-pill.tga-pill-purple {
+    background: #ede9fe;
+    color: #5b21b6;
+}
+.tga-gs-pill.tga-pill-green {
+    background: #d1fae5;
+    color: #065f46;
+}
+body.body--dark .tga-gs-pill.tga-pill-amber {
+    background: #3a2a08;
+    color: #fcd34d;
+}
+body.body--dark .tga-gs-pill.tga-pill-sky {
+    background: #0b2942;
+    color: #7dd3fc;
+}
+body.body--dark .tga-gs-pill.tga-pill-purple {
+    background: #2a1d47;
+    color: #c4b5fd;
+}
+body.body--dark .tga-gs-pill.tga-pill-green {
+    background: #0d3324;
+    color: #6ee7b7;
+}
+
+
+
+/* Fixed row height: rows with a second line ("2 Seg: ramp, isothermal") were
+ * taller than the others, which made the list look ragged. The subtitle
+ * truncates on one line instead of adding height. */
+.tga-gs-row {
+    min-height: 34px;
+    max-height: 34px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+
+
+/* ── Header buttons: kill Quasar's primary colour without a fight ─────────
+ * The buttons carry Tailwind's `text-primary`, and NiceGUI loads Quasar's
+ * !important rules in the LAST cascade layer (quasar_importants). A plain
+ * `.tga-topbar .q-btn { color: ... !important }` loses there, and removing the
+ * class in Python does not help either - Vue re-applies it. Doubling the class
+ * selector and !important wins on specificity inside the same !important band.
+ */
+.tga-topbar .q-btn.text-primary,
+.tga-topbar .q-btn.text-primary .q-icon,
+.tga-topbar .q-btn.text-primary .q-btn__content,
+.tga-actions .q-btn.text-primary,
+.tga-actions .q-btn.text-primary .q-icon,
+.tga-actions .q-btn.text-primary .q-btn__content {
+    color: #4b5563 !important;
+}
+body.body--dark .tga-topbar .q-btn.text-primary,
+body.body--dark .tga-topbar .q-btn.text-primary .q-icon,
+body.body--dark .tga-topbar .q-btn.text-primary .q-btn__content,
+body.body--dark .tga-actions .q-btn.text-primary,
+body.body--dark .tga-actions .q-btn.text-primary .q-icon,
+body.body--dark .tga-actions .q-btn.text-primary .q-btn__content {
+    color: #a1a1a1 !important;
+}
+.tga-topbar .q-btn.text-primary:hover,
+.tga-topbar .q-btn.text-primary:hover .q-icon,
+.tga-actions .q-btn.text-primary:hover,
+.tga-actions .q-btn.text-primary:hover .q-icon {
+    color: #111827 !important;
+}
+body.body--dark .tga-topbar .q-btn.text-primary:hover,
+body.body--dark .tga-topbar .q-btn.text-primary:hover .q-icon,
+body.body--dark .tga-actions .q-btn.text-primary:hover,
+body.body--dark .tga-actions .q-btn.text-primary:hover .q-icon {
+    color: #ffffff !important;
+}
+
+/* ── Header: one control group, both sides ────────────────────────────────
+ * The tab strip (left) and the action buttons (right) are the same thing:
+ * a set of equal-width tiles sitting on one surface. They were built from
+ * different components - a Quasar tab strip on one side, plain buttons on the
+ * other - and had drifted to different paddings, gaps and heights (3/2/14 px
+ * vs 2/1/9 px). Sidestepping that with one rule for BOTH makes them match by
+ * construction instead of by coincidence.
+ *
+ * Geometry: a 34 px bar with 2 px padding holds 30 px tiles - 4 px shorter
+ * inside, so the group reads as one control and not as a pile of buttons.
+ */
+.tga-tabs,
+.tga-actions {
+    align-items: center;
+    height: 34px;
+    padding: 2px;
+    gap: 1px;
+    border-radius: 8px;
+    background: #f3f4f6;
+}
+.tga-tabs .q-tab,
+.tga-actions .q-btn {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
+    color: #4b5563 !important;
+    background: transparent;
+    transition: background-color .12s, color .12s;
+}
+.tga-tabs .q-tab__label,
+.tga-tabs .q-tab__icon,
+.tga-actions .q-btn__content,
+.tga-actions .q-btn .q-icon {
+    color: inherit !important;
+    font-size: 13.5px !important;
+}
+/* Hover and active use the same surface for both - a tile that lifts off the
+ * bar. Nothing carries an underline, a stripe or a second text colour. */
+.tga-tabs .q-tab:hover,
+.tga-actions .q-btn:hover {
+    background: #ffffff !important;
+    color: #111827 !important;
+}
+.tga-tabs .q-tab--active {
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-weight: 600 !important;
+}
+.tga-tabs .q-tab--active .q-tab__label,
+.tga-tabs .q-tab--active .q-tab__icon {
+    color: #111827 !important;
+    font-weight: 600 !important;
+}
+/* Quasar draws its own indicator bar under the tabs; the tile already says
+ * "selected", so the bar is noise. */
+.tga-tabs .q-tab__indicator {
+    display: none !important;
+}
+.tga-tabs .q-tabs__content {
+    gap: 1px;
+}
+
+body.body--dark .tga-tabs,
+body.body--dark .tga-actions {
+    background: var(--tga-surface);
+}
+body.body--dark .tga-tabs .q-tab,
+body.body--dark .tga-actions .q-btn {
+    color: #a1a1a1 !important;
+    background: transparent;
+}
+body.body--dark .tga-tabs .q-tab:hover,
+body.body--dark .tga-actions .q-btn:hover {
+    background: var(--tga-raised) !important;
+    color: #ffffff !important;
+}
+/* Active keeps the SAME text colour as its neighbours - the tile alone says
+ * "chosen". White text on the active tab was the last leftover of "the tabs
+ * look different from the buttons". */
+body.body--dark .tga-tabs .q-tab--active {
+    background: var(--tga-raised) !important;
+    color: #a1a1a1 !important;
+}
+body.body--dark .tga-tabs .q-tab--active .q-tab__label,
+body.body--dark .tga-tabs .q-tab--active .q-tab__icon {
+    color: #a1a1a1 !important;
+    font-weight: 600 !important;
+}
+body.body--dark .tga-tabs .q-tab:hover .q-tab__label,
+body.body--dark .tga-tabs .q-tab:hover .q-tab__icon,
+body.body--dark .tga-actions .q-btn:hover .q-btn__content,
+body.body--dark .tga-actions .q-btn:hover .q-icon {
+    color: #ffffff !important;
+}
+
+/* ── Navigation and actions are ONE group ─────────────────────────────────
+ * Board/List/Settings/Log are plain buttons inside .tga-actions now, built by
+ * the same helper as Refresh/Folder/Sign out. That is the only way their
+ * padding, gap and height can be guaranteed equal: as a Quasar tab strip they
+ * came with their own content box, which measured 80/66/94/67 px tiles on the
+ * left against 121/34/95 px on the right - visibly cramped, labels almost
+ * touching, regardless of what I set on the strip.
+ */
+.tga-actions .tga-nav-btn,
+.tga-actions .tga-nav-btn .q-btn__content {
+    color: #4b5563 !important;
+}
+.tga-actions .tga-nav-btn:hover {
+    background: #ffffff !important;
+    color: #111827 !important;
+}
+.tga-actions .tga-nav-btn:hover .q-btn__content,
+.tga-actions .tga-nav-btn:hover .q-icon {
+    color: #111827 !important;
+}
+.tga-actions .tga-nav-btn.tga-tab--active {
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-weight: 600 !important;
+}
+.tga-actions .tga-nav-btn.tga-tab--active .q-btn__content,
+.tga-actions .tga-nav-btn.tga-tab--active .q-icon {
+    color: #111827 !important;
+    font-weight: 600 !important;
+}
+/* A hairline between navigation and actions - the groups are different jobs,
+ * even though they share one surface. */
+.tga-sep {
+    width: 1px;
+    align-self: center;
+    height: 18px;
+    background: #d8dbe0;
+    margin: 0 4px;
+}
+
+body.body--dark .tga-actions .tga-nav-btn,
+body.body--dark .tga-actions .tga-nav-btn .q-btn__content {
+    color: #a1a1a1 !important;
+}
+body.body--dark .tga-actions .tga-nav-btn:hover,
+body.body--dark .tga-actions .tga-nav-btn.tga-tab--active {
+    background: var(--tga-raised) !important;
+    color: #ffffff !important;
+}
+body.body--dark .tga-actions .tga-nav-btn.tga-tab--active .q-btn__content,
+body.body--dark .tga-actions .tga-nav-btn.tga-tab--active .q-icon,
+body.body--dark .tga-actions .tga-nav-btn:hover .q-btn__content,
+body.body--dark .tga-actions .tga-nav-btn:hover .q-icon {
+    color: #ffffff !important;
+}
+body.body--dark .tga-sep {
+    background: #3a3a3a;
+}
+
+/* One view at a time. No absolute positioning: the visible box simply takes
+ * the space, which keeps the board's own height calculation intact. */
+.tga-views {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.tga-view {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
 }

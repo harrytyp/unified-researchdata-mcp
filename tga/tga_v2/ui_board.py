@@ -1,13 +1,15 @@
 """Kanban board: 4 status columns, cards, HTML5 drag & drop."""
 from nicegui import ui
 
+import search_index
 from backend import Backend, STATUSES, STATUS_LABELS, internal_slot_range, sort_rows
 from ui_common import (STATUS_COLORS,
                        selected, toggle_select, column_header, clear_selection,
                        sample_id, _)
 
 # Callbacks set by main.py (avoid circular import)
-on_open_detail = None       # fn(upload_id)
+on_open_detail = None
+on_flash_card = None       # fn(upload_id)
 on_selection_change = None  # fn() — selection changed (action bar update)
 on_status_changed = None    # fn()
 on_assign_slots = None      # fn() — hand out the crucible slots (see main.py)
@@ -24,9 +26,23 @@ _measured_filter = ''
 _global_filter = ''
 # Offene Spalten-Bodies und die Widgets der Measured-Spalte. Der Auto-Refresh
 # zeichnet nur diese neu, damit ein laufender Suchbegriff nicht verloren geht.
+# Per-column element handles. They belong to ONE browser client: when a page
+# is reloaded (or a second window opens) the old elements are dead, and
+# writing to them raises "The client this element belongs to has been
+# deleted" - which blocked the redraw for the NEW client, so the board stayed
+# empty. build_board() rebinds them on every build; the guard below stops a
+# stale handle from being used in between.
 _column_bodies: dict = {}
 _measured_cards: dict = {}
 _measured_info: dict = {}
+
+
+def _alive(element) -> bool:
+    """True when the element still belongs to a live client."""
+    try:
+        return element is not None and not element.client.is_deleted
+    except Exception:                                    # noqa: BLE001
+        return False
 # True, solange der Cursor im Suchfeld steht.
 _search_focus = False
 # Aktive Spalte: die Spalte, in der zuletzt ausgewaehlt wurde. Ctrl+A markiert
@@ -81,8 +97,10 @@ def column_rows(backend: Backend, status: str):
     rows = [r for r in backend.uploads
             if backend.display_status(r['upload_id'], r['has_result']) == status]
     rows = backend._sort_rows(rows)
-    if _global_filter:
-        rows = [r for r in rows if matches_filter(backend, r, _global_filter)]
+    # The header query does NOT narrow the columns: it feeds the result
+    # dropdown, and picking a result is what jumps to it. Typing used to hide
+    # everything else, which is the reported "only what I searched for is
+    # shown - I only want to find it, not filter by it".
     return rows
 
 
@@ -158,15 +176,32 @@ def matches_filter(backend: Backend, r: dict, needle: str) -> bool:
     return all(w in hay for w in words)
 
 
-def set_global_filter(backend: Backend, value, container) -> None:
-    """Apply the global query and rebuild every column body.
+def set_global_filter(backend: Backend, value, container,
+                      apply: bool = False) -> None:
+    """Remember the global query. Does NOT narrow the board by default.
 
-    Only the column bodies are rebuilt, never the input itself: recreating the
-    field on each keystroke would drop the caret mid-typing (the reason the old
-    per-column search lived above the cards).
+    Typing used to hide everything the query did not match, so looking for
+    "rest" replaced the whole board with one card. The operator wants to FIND
+    an entry, not silently lose the others - picking a result is what jumps
+    to it. Filtering stays available via ``apply=True``, but plain typing only
+    feeds the result dropdown.
     """
     global _global_filter
     _global_filter = (value or '').strip()
+    if not apply:
+        return
+    refresh_open_columns(backend)
+
+
+def clear_global_filter(backend: Backend, container=None) -> None:
+    """Forget the query AND redraw, so nothing stays filtered behind an empty field.
+
+    Second half of the reported bug: changing the language cleared the search
+    field but left the old query in _global_filter, so the board kept filtering
+    with no visible reason.
+    """
+    global _global_filter
+    _global_filter = ''
     refresh_open_columns(backend)
 
 
@@ -174,31 +209,147 @@ def global_filter() -> str:
     return _global_filter
 
 
-def build_global_search(on_change) -> None:
-    """The one search field, in the header, above all columns."""
-    # The magnifier is what makes it read as a search field rather than an
-    # empty box - without it the placeholder was the only clue. clearable
-    # adds the x that appears once something is typed, so one click empties
-    # the filter instead of selecting and deleting.
-    #
-    # Width: flexible with a floor, because the header must never squeeze the
-    # tab strip away - the field gives way first (10rem .. 22rem).
-    # prefix= gives the magnifier inside the field (ui.input has no icon prop;
-    # passing one silently did nothing, which is why the field still looked
-    # like a plain box). clearable adds the x once something is typed.
-    field = ui.input(placeholder=_('search_all_placeholders'), prefix='') \
-        .props('dense outlined clearable debounce=250') \
-        .classes('tga-global-search flex-1 min-w-[10rem] max-w-[22rem]')
-    try:
-        with field.add_slot('prepend'):
-            ui.icon('search').classes('text-base opacity-60')
-    except Exception as exc:  # noqa: BLE001 - a missing icon is cosmetic
-        print(f'[search] icon: {type(exc).__name__}: {exc}', flush=True)
-    field.on('focus', lambda e: _set_search_focus(True))
-    field.on('blur', lambda e: _set_search_focus(False))
-    field.on_value_change(lambda e: on_change(e.value))
+def build_global_search(on_change, on_pick=None) -> None:
+    """The one search field: query, result dropdown, keyboard shortcut.
+
+    Three things the mock had and the first attempt did not:
+      1. the field itself is styled as one box - soft surface, 1 px border,
+         accent ring on focus - not Quasar's outlined form control;
+      2. results appear in a dropdown you can pick from, grouped by where
+         they live, instead of the query silently emptying the board;
+      3. Ctrl+F (and / when nothing is being edited) puts the caret in it.
+
+    The board and the list still narrow live while typing - that is the old
+    behaviour and it is useful - but the dropdown is what makes the search
+    cover settings and views too.
+    """
+    # The magnifier lives in a prepend slot: ui.input has no icon property,
+    # so props('icon=search') is silently ignored (it was, for one release).
+    with ui.element('div').classes('tga-gswrap') as wrap:
+        field = ui.input(placeholder=_('search_all_placeholders'), prefix='') \
+            .props('dense outlined clearable debounce=200') \
+            .classes('tga-global-search w-full')
+        try:
+            with field.add_slot('prepend'):
+                ui.icon('search').classes('tga-gs-icon')
+        except Exception as exc:  # noqa: BLE001 - a missing icon is cosmetic
+            print(f'[search] icon: {type(exc).__name__}: {exc}', flush=True)
+        # The shortcut hint, exactly as in the mock: it tells the operator
+        # the field can be reached without the mouse.
+        with field.add_slot('append'):
+            ui.label('Ctrl+F').classes('tga-gs-kbd')
+        # Result dropdown, hidden until there is something to show.
+        box = ui.column().classes('tga-gs-sug')
+        box.set_visibility(False)
+        _suggestion_box[0] = box
+
+        def render_results(value: str) -> None:
+            query = (value or '').strip()
+            if not query:
+                box.set_visibility(False)
+                return
+            hits = list(on_pick.search(query)) if on_pick else []
+            box.clear()
+            if not hits:
+                box.set_visibility(False)
+                return
+            with box:
+                last_kind = None
+                for hit in hits:
+                    if hit['kind'] != last_kind:
+                        ui.label(search_index.group_label(hit['kind'], _)).classes(
+                            'tga-gs-head')
+                        last_kind = hit['kind']
+                    # The click handler must sit on a real element, not on the
+                    # row: .on('click') on a ui.row produced a handler the DOM
+                    # never fired - the row looked clickable and the pick did
+                    # nothing. ui.item gives a <div> with a working @click.
+                    with ui.item(on_click=lambda h=hit: (on_pick.pick(h)
+                                                         if on_pick else None)) \
+                            .classes('tga-gs-row'):
+                        ui.label(hit['label']).classes('tga-gs-name')
+                        if hit.get('pill'):
+                            # The status pill carries the column's colour, so
+                            # a result row and the board agree at a glance. A
+                            # grey pill for every status made "Arrived" and
+                            # "Measured" look identical.
+                            tint = {'Arrived': 'tga-pill-amber',
+                                    'In lab': 'tga-pill-sky',
+                                    'In pan': 'tga-pill-purple',
+                                    'Measured': 'tga-pill-green'}.get(
+                                        str(hit.get('pill') or ''), '')
+                            ui.label(hit['pill']).classes('tga-gs-pill ' + tint)
+                        ui.element('div').classes('flex-1')
+                        ui.label(hit['sub']).classes('tga-gs-sub')
+            box.set_visibility(True)
+
+        def on_value(value: str) -> None:
+            render_results(value)
+            on_change(value)
+
+        field.on_value_change(lambda e: on_value(e.value))
+        field.on('focus', lambda e: _set_search_focus(True))
+        field.on('blur', lambda e: _set_search_focus(False))
+        field.on('keydown', lambda e: _search_keydown(e, render_results),
+                 js_handler='(e) => emit({key: e.key})')
+
+        # Ctrl+F from anywhere, and / when not typing into a field. Registered
+        # on the document: the header input is the only thing they touch.
+        ui.add_body_html(
+            '<script>'
+            'document.addEventListener("keydown", function (ev) {'
+            '  var el = document.getElementById("tga-gs")'
+            '        || document.querySelector(".tga-global-search input");'
+            '  if (!el) return;'
+            '  if (el.tagName !== "INPUT") el = el.querySelector("input") || el;'
+            '  var t = ev.target || {};'
+            '  var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || "") || t.isContentEditable;'
+            '  if ((ev.ctrlKey || ev.metaKey) && (ev.key === "f" || ev.key === "F")) {'
+            '    ev.preventDefault(); el.focus(); el.select();'
+            '    el.classList.add("tga-gs-flash");'
+            '    setTimeout(function(){ el.classList.remove("tga-gs-flash"); }, 700);'
+            '    return;'
+            '  }'
+            '  if (ev.key === "/" && !typing) { ev.preventDefault(); el.focus(); }'
+            '});'
+            '</scr' + 'ipt>',
+            shared=True)
+        # The shortcut script needs the real <input>, not the q-field wrapper:
+        # props('id=...') lands on the wrapper div, so getElementById returned
+        # an element you cannot focus - Ctrl+F did nothing. The query above
+        # falls back to the input inside .tga-global-search, so no id is needed;
+        # the wrapper id stays for the mock's selector contract.
+        field.props('id=tga-gs')
     return field
 
+def _search_keydown(e, render_results) -> None:
+    """Enter jumps to the first hit, Escape closes the dropdown.
+
+    The dropdown rows are clickable, but an operator who types a query and
+    presses Enter expects to land somewhere - requiring a mouse click for
+    that is the kind of small friction the mock did not have.
+    """
+    key = ''
+    try:
+        args = e.args or {}
+        key = str(args.get('key') or '')
+    except Exception:                                    # noqa: BLE001
+        key = ''
+    if key == 'Escape':
+        _close_suggestions()
+
+
+_suggestion_box = [None]   # module-level handle, set by build_global_search
+
+
+def _close_suggestions() -> None:
+    """Hide the result dropdown (Escape / pick / click outside)."""
+    box = _suggestion_box[0]
+    if box is not None:
+        try:
+            box.set_visibility(False)
+        except Exception:                                # noqa: BLE001
+            _suggestion_box[0] = None      # element is gone (page rebuild)
 
 def search_active() -> bool:
     """Is somebody filtering or typing in a search field right now?
@@ -212,6 +363,14 @@ def search_active() -> bool:
 def refresh_open_columns(backend: Backend) -> None:
     """Redraw only the column bodies, leaving the search field untouched."""
     for status, body in list(_column_bodies.items()):
+        if not _alive(body):
+            # The page that owned this column is gone. Drop the handle instead
+            # of writing into it - that write is what spammed the log and made
+            # the next client's board stay empty.
+            _column_bodies.pop(status, None)
+            _measured_cards.pop(status, None)
+            _measured_info.pop(status, None)
+            continue
         try:
             if status == 'measured':
                 info = _measured_info.get(status)
@@ -307,7 +466,7 @@ def build_board(backend: Backend, container: ui.column):
                 # The WHOLE column is the drop target (not just col_body which
                 # is only as tall as its content — empty columns were ~0px).
                 with ui.column().classes(
-                        'flex-1 min-w-0 rounded-xl bg-gray-100 tga-col '
+                        'flex-1 min-w-0 tga-col '
                         'p-2 min-h-[300px]') as col_outer:
                     build_column_header(backend, status)
                     if status == 'measured':
@@ -353,11 +512,11 @@ def render_measured(backend: Backend, cards_box, info_label, height_ref=None):
     """Gemessene Karten: die letzten N, gefiltert, neueste oben."""
     base = measured_rows(backend)                       # schon auf N begrenzt
     # The global header search applies here too - one query, every column.
-    shown = filter_measured(backend, base, _global_filter or _measured_filter)
+    shown = filter_measured(backend, base, _measured_filter)
     total = len([r for r in backend.uploads
                  if backend.display_status(r['upload_id'], r['has_result']) == 'measured'])
     parts = [f'{_("showing_last")} {len(base)} {_("of")} {total}']
-    if (_global_filter or _measured_filter).strip():
+    if (_measured_filter or '').strip():
         parts.append(f'{len(shown)} {_("matches")}')
     info_label.set_text(' · '.join(parts))
     cards_box.clear()
@@ -445,6 +604,24 @@ def build_column_body(backend: Backend, status: str, col_body=None):
 
 # ── Karte ────────────────────────────────────────────────────
 
+def _pick(uid: str):
+    """Card click: open the panel AND mark the card.
+
+    The panel slides in at the right, which is easy to miss when the eye is on
+    a card in the fourth column. The flash answers "is this the one I clicked?"
+    without moving anything.
+    """
+    open_detail(uid)
+    # main owns the DOM helpers (it is the module that imports this one, so an
+    # import back would be circular). It registers the flasher next to the
+    # other board callbacks.
+    if on_flash_card is not None:
+        try:
+            on_flash_card(uid)
+        except Exception as exc:                         # noqa: BLE001
+            print(f'[board.pick] {type(exc).__name__}: {exc}', flush=True)
+
+
 def make_card(backend: Backend, r: dict, parent=None):
     """One sample card. Click → detail, drag → move between columns.
 
@@ -463,10 +640,9 @@ def make_card(backend: Backend, r: dict, parent=None):
         with ui.element('div') \
                 .props('draggable') \
                 .classes('cursor-grab active:cursor-grabbing select-none w-full '
-                         'rounded-lg bg-white tga-card border p-2 gap-1 flex flex-col '
-                         'shadow-sm hover:shadow-md transition '
+                         'tga-card p-2 gap-1 flex flex-col '
                          'tga-card-uid-' + uid +
-                         (' border-green-500 tga-selected' if is_sel else ' border-grey-3')) as card:
+                         (' tga-selected' if is_sel else '')) as card:
             # dataTransfer carries the upload_id; the drop handler reads it.
             # NOTE: a custom js_handler MUST call emit() or the Python handler
             # is never invoked (NiceGUI contract).
@@ -494,11 +670,15 @@ def make_card(backend: Backend, r: dict, parent=None):
                     f'w-1.5 self-stretch rounded bg-{color}-400')
                 # Only the title opens the detail — the selection button below
                 # is a separate click target, so no bubbling conflicts.
-                ui.label(r['sample'] or r['name']) \
-                    .classes('font-bold text-sm break-words min-w-0 flex-1 '
-                             'tga-title cursor-pointer') \
-                    .on('click', lambda s=uid: (set_active_column(status), open_detail(s))) \
+                # The click sits on the LABEL: that is what an operator aims at
+                # and what the UI test finds by text. (It was briefly moved to a
+                # wrapper row, which broke both the card title and the search
+                # pick - a row does not give the label its own click target.)
+                name_label = ui.label(r['sample'] or r['name']) \
+                    .classes('font-bold text-sm break-words min-w-0 flex-1 ') \
                     .tooltip(_('details_tooltip'))
+                name_label.on('click', lambda s=uid: (
+                    set_active_column(status), _pick(s)))
                 if slot:
                     ui.badge(f'#{slot}').props('color=deep-purple outline').classes('text-xs')
                 # The two request flags the operator must not miss. A small

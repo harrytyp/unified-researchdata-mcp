@@ -10,6 +10,7 @@ from ui_board import global_filter, matches_filter
 from ui_common import STATUS_COLORS, selected, toggle_select, column_header, _
 
 on_open_detail = None
+on_flash_card = None
 on_selection_change = None
 on_redraw = None
 
@@ -32,7 +33,7 @@ def build_list(backend: Backend, container: ui.column):
             # with different scopes and no way to tell which was active -
             # reported as "the search only works for the board, the list has its
             # own, which is nonsense".
-            ui.select({'alle': (_('all_statuses') if backend.config.get('language')=='de' else 'All statuses'),
+            ui.select({'alle': _('all_statuses'),
                     **{s: i18n(backend.config, s) for s in STATUS_LABELS}}, value='alle',
                       label=_('status')).classes('w-44') \
                 .on_value_change(lambda e: (state.update(status=e.value),
@@ -125,7 +126,7 @@ def make_row(backend: Backend, r: dict, body: ui.column, state):
     with body:
         with ui.row().classes(
                 'w-full items-center gap-2 px-2 py-1.5 border-b '
-                'border-grey-2 tga-row '
+                'border-grey-2 tga-row tga-row-uid-' + uid + ' '
                 + ('bg-primary-50 tga-selected cursor-default'
                    if is_sel else 'hover:bg-grey-2 cursor-pointer')) as row:
             # Checkbox button (dedicated click target — no bubbling surprises).
@@ -154,8 +155,20 @@ def make_row(backend: Backend, r: dict, body: ui.column, state):
                 with ui.icon('check_box' if is_sel else 'check_box_outline_blank') \
                         .classes('text-green-600' if is_sel else 'text-grey-5 tga-sub') as icon:
                     pass
-            ui.label(r['sample'] or r['name']).classes(
+            # A row IS a sample - clicking it should show that sample,
+            # exactly like a card does. The checkbox above stops
+            # propagation, so selecting and opening never fire together.
+            sample_label = ui.label(r['sample'] or r['name']).classes(
                 'flex-1 text-sm truncate tga-title')
+            def do_open(s=uid):
+                if on_open_detail:
+                    on_open_detail(s)
+                if on_flash_card:
+                    try:
+                        on_flash_card(s)
+                    except Exception as exc:             # noqa: BLE001
+                        print(f'[list.pick] {type(exc).__name__}: {exc}', flush=True)
+            sample_label.on('click', lambda s=uid: do_open(s))
             ui.label(r['procedure'] or '—').classes(
                 'flex-1 text-sm truncate text-grey-6 tga-sub')
             ui.label(r['author']).classes('w-32 text-sm truncate text-grey-6 tga-sub')

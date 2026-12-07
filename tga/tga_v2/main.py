@@ -36,6 +36,7 @@ import ui_list
 import ui_detail
 from ui_common import selected, clear_selection, _
 import updater
+import search_index
 from version import APP_VERSION
 
 backend = Backend()
@@ -114,15 +115,17 @@ STRINGS = {
     'batch_tseq': {'en': 'Batch .tseq', 'de': 'Batch .tseq'},
     # One .tseq for the whole pan, no selection needed. The operator works in
     # pans: what is in the instrument is exactly what belongs in one run.
-    'download_pan_short': {'en': 'Sequenz', 'de': 'Sequenz'},
+    'download_pan_short': {'en': 'Sequence', 'de': 'Sequenz'},
     'download_pan_nothing': {'en': 'Nothing on the pan yet',
                              'de': 'Noch nichts im Pan'},
-    'assign_slots_short': {'en': 'Zuteilen', 'de': 'Zuteilen'},
+    'assign_slots_short': {'en': 'Assign', 'de': 'Zuteilen'},
     'assign_slots_nothing': {'en': 'Nothing waiting for a position',
                              'de': 'Nichts wartet auf eine Position'},
     'search_all_placeholders': {'en': 'Sample, pan, requester…',
                                 'de': 'Probe, Pan, Antragsteller…'},
-    'download_pan': {'en': 'Download this pan ({n})', 'de': 'Diesen Pan laden ({n})'},
+    'search_group_views': {'en': 'All areas', 'de': 'Alle Bereiche'},
+    'search_group_settings': {'en': 'Settings', 'de': 'Einstellungen'},
+    'search_group_samples': {'en': 'Samples', 'de': 'Proben'},    'download_pan': {'en': 'Download this pan ({n})', 'de': 'Diesen Pan laden ({n})'},
     'download_pan_empty': {'en': 'Download this pan', 'de': 'Diesen Pan laden'},
     'download_pan_hint': {'en': 'One .tseq for every sample in the pan, in pan order',
                           'de': 'Eine .tseq fuer alle Proben im Pan, in Pan-Reihenfolge'},
@@ -149,7 +152,7 @@ STRINGS = {
     'up_tri': {'en': '⬆ Upload .tri', 'de': '⬆ .tri hochladen'},
     'no_tga': {'en': 'No TGA uploads yet — click Sync.', 'de': 'Noch keine TGA-Uploads — Sync klicken.'},
     'filter_ph': {'en': 'Filter (Sample, Procedure, Author)…', 'de': 'Filter (Sample, Procedure, Author)…'},
-    'all_statuses': {'en': 'All statuses', 'de': 'Alle Status'},
+    'all_statuses': {'en': 'All status', 'de': 'Alle Status'},
     'samples': {'en': 'samples', 'de': 'Proben'},
     'click_sort': {'en': 'Click to sort', 'de': 'Klicken zum Sortieren'},
     # DIT-287: one persisted date order for board and list.
@@ -355,7 +358,27 @@ def _load_dark_css():
     Called ONCE at import time (module level) — calling it per page would
     duplicate the <style> for every client."""
     css = Path(__file__).with_name('tga_dark.css').read_text(encoding='utf-8')
-    ui.add_head_html(f'<style>{css}</style>', shared=True)
+    # NOT inside @layer overrides: NiceGUI declares the cascade order as
+    # ... overrides, quasar_importants - so Quasar's own !important rules win
+    # over anything in the overrides layer. That is why the header buttons kept
+    # Quasar's blue text-primary colour no matter how specific my selector was.
+    # An unlayered <style> block beats every layer, which is what a final
+    # override pass needs.
+    # Dark mode has to be the FIRST thing the document knows about. NiceGUI
+    # ships the theme as `dark=` on the page and applies `body--dark` only after
+    # the bundle has loaded and mounted - so every cold start painted the light
+    # theme first and swapped a beat later (the "dark mode laedt nicht sofort"
+    # report). This snippet runs in <head>, before the stylesheets paint, and
+    # sets the class straight away. It reads the same config value the Python
+    # side reads.
+    dark_now = bool(backend.config.get('dark_mode', False))
+    pre = ('<script>document.documentElement.classList.toggle('
+           f'"tga-dark-boot", {str(dark_now).lower()});'
+           '</script>'
+           if dark_now else '')
+    boot = ('<style>html.tga-dark-boot body{background:#121212;color:#e5e5e5}</style>'
+            if dark_now else '')
+    ui.add_head_html(f'{pre}{boot}<style>{css}</style>', shared=True)
 
 
 # Load once at import time (shared -> all pages/clients, no duplication).
@@ -374,6 +397,150 @@ def apply_global_search(value):
     ui_board.set_global_filter(backend, value, refs.get('board_container'))
     if 'list_container' in refs:
         build_list_body()
+
+
+class _SearchController:
+    """Glue between the header field and the app: index, filter, jump.
+
+    The index is rebuilt on every query instead of being cached, because the
+    upload list changes under the operator (poll timer). Building a few
+    hundred entries is a list comprehension - cheaper than a stale index that
+    offers a sample that is no longer there.
+    """
+
+    def search(self, query):
+        try:
+            index = search_index.build_index(
+                _, backend.uploads,
+                lambda r: i18n(backend.config,
+                               backend.display_status(r['upload_id'],
+                                                      r['has_result'])))
+            return search_index.search(index, query)
+        except Exception as exc:                         # noqa: BLE001
+            # Print the traceback, not just the message: a one-line print here
+            # would hide which line of the index build broke, and an empty
+            # dropdown looks identical to "nothing found".
+            import traceback
+            print(f'[search] {type(exc).__name__}: {exc}', flush=True)
+            traceback.print_exc()
+            return []
+
+    def pick(self, hit):
+        """Jump to whatever was picked, then close the dropdown."""
+        ui_board._close_suggestions()
+        kind = hit.get('kind')
+        try:
+            if kind == 'sample':
+                uid = str(hit['target'])
+                open_detail(uid)
+                # Show WHERE the result was: a card that just appears on the
+                # other side of the board is easy to miss, and the operator
+                # picked it from a dropdown that is now closed.
+                ui.timer(0.05, lambda u=uid: _flash_card(u), once=True)
+            elif kind == 'setting':
+                _switch_view('tab_settings')
+                # The settings panel builds its cards on first show; scrolling
+                # before it exists would find nothing.
+                ui.timer(0.45, lambda: _scroll_to(hit['target']), once=True)
+            elif kind == 'view':
+                _switch_view(hit['target'])
+        except Exception as exc:                         # noqa: BLE001
+            # A silent except here cost a debugging round: the NameError on the
+            # tab locals was swallowed and the pick looked like it did nothing.
+            import traceback
+            print(f'[search.pick] {type(exc).__name__}: {exc}', flush=True)
+            traceback.print_exc()
+
+
+def _flash_card(uid: str):
+    """Scroll the picked card into view and flash it.
+
+    Each card carries its upload id as a class (``tga-card-uid-<id>``), which is
+    what the board's drag & drop already relies on - so no extra data
+    attribute is needed. The element may not be painted yet when the pick
+    arrives (the board rebuilds after open_detail), hence the short retry.
+    """
+    # Board cards and list rows both carry the id, so one flasher serves both.
+    safe = str(uid).replace("'", "")
+    sel = '.tga-card-uid-' + safe + ', .tga-row-uid-' + safe
+    ui.run_javascript(f"""
+        (() => {{
+          const sel = {sel!r};
+          let tries = 0;
+          const step = () => {{
+            const el = document.querySelector(sel);
+            if (!el) {{
+              if (++tries < 10) return setTimeout(step, 80);
+              return;
+            }}
+            let box = el.parentElement;
+            while (box) {{
+              const st = getComputedStyle(box);
+              if (/(auto|scroll)/.test(st.overflowY)
+                  && box.scrollHeight > box.clientHeight + 4) break;
+              box = box.parentElement;
+            }}
+            const target = box || document.scrollingElement;
+            if (target) {{
+              const delta = el.getBoundingClientRect().top
+                          - target.getBoundingClientRect().top;
+              target.scrollTop = Math.max(0, target.scrollTop + delta - 90);
+            }}
+            el.classList.remove('tga-flash');
+            void el.offsetWidth;              // restart the animation
+            el.classList.add('tga-flash');
+            setTimeout(() => el.classList.remove('tga-flash'), 1700);
+          }};
+          step();
+          return true;
+        }})()
+    """)
+
+
+def _scroll_to(anchor: str):
+    """Bring a settings card into view and flash it.
+
+    scrollIntoView() does NOT work here: the page is overflow-hidden and the
+    settings live in a Quasar scroll area with its own scrolling container, so
+    the browser has nothing to scroll. Walk up to the first ancestor that
+    actually scrolls and move that one. The settings panel is built lazily, so
+    the anchor may not exist on the first tick - retry briefly instead of
+    giving up on a single attempt.
+    """
+    ui.run_javascript(f'''
+        (() => {{
+          const anchor = '.{anchor}';
+          let tries = 0;
+          const step = () => {{
+            const el = document.querySelector(anchor);
+            if (!el) {{
+              if (++tries < 12) return setTimeout(step, 100);
+              console.warn('[search] anchor not found:', anchor);
+              return;
+            }}
+            // first scrollable ancestor
+            let box = el.parentElement;
+            while (box) {{
+              const st = getComputedStyle(box);
+              const scrolls = /(auto|scroll)/.test(st.overflowY)
+                            && box.scrollHeight > box.clientHeight + 4;
+              if (scrolls) break;
+              box = box.parentElement;
+            }}
+            const target = box || document.scrollingElement;
+            const delta = el.getBoundingClientRect().top
+                        - target.getBoundingClientRect().top;
+            // Assign scrollTop directly, not scrollTo(behavior:'smooth'): the
+            // smooth animation is asynchronous and a second call cancels the
+            // first, which left the card ~1400 px out of view. Jumping is what
+            // the operator wants here anyway - the flash marks the spot.
+            target.scrollTop = Math.max(0, target.scrollTop + delta - 80);
+            el.classList.add('tga-flash');
+            setTimeout(() => el.classList.remove('tga-flash'), 1400);
+          }};
+          step();
+          return true;
+        }})()''')
 
 def redraw_all():
     """Rebuild board + list + detail after any state change."""
@@ -428,6 +595,10 @@ def redraw_if_not_searching():
     # Cheap guard: an unchanged board is not redrawn at all. The manual refresh
     # passes its own flag because the operator asked for it and wants the
     # feedback even when nothing changed.
+    # _last_paint is module state, i.e. shared by every browser client. A page
+    # that was just (re)loaded has an EMPTY board, but the fingerprint from the
+    # previous client still matches - so the guard skipped the redraw and the
+    # new window stayed blank until the data happened to change.
     fingerprint = _paint_fingerprint(backend.uploads)
     # `force` is a one-shot: a manual refresh sets it, this call consumes it.
     # Checking it BEFORE resetting is what makes it work - and it has to be
@@ -467,6 +638,39 @@ def set_refresh_count(n: int) -> None:
     except Exception:
         # The page may already be gone (a closed tab); a stale tooltip is harmless.
         pass
+
+
+def _widget_alive(widget) -> bool:
+    """True when this widget still belongs to a live browser client."""
+    try:
+        return widget is not None and not widget.client.is_deleted
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
+def _poll_tick():
+    """The 30 s auto-refresh, but only while the page that owns it is alive.
+
+    A reload leaves the previous client's timer running. It then rebuilt the
+    board into dead elements ("client deleted"), and because the containers in
+    `refs` had already been replaced by the NEW client's, the old timer was
+    writing the old data into the new page - the board looked empty or stale.
+    Stopping the tick as soon as its own page is gone keeps exactly one timer
+    alive.
+    """
+    box = refs.get('board_container')
+    if not _widget_alive(box):
+        for t in list(refs.get('_timers', [])):
+            try:
+                t.deactivate()
+            except Exception:                            # noqa: BLE001
+                pass
+        refs['_timers'] = []
+        return
+    # do_refresh is a COROUTINE - calling it without awaiting did nothing at all
+    # (the warning "coroutine was never awaited" was in the test output for a
+    # while). Hand it to the event loop instead.
+    ui.timer(0.01, lambda: do_refresh(manual=False), once=True)
 
 
 async def do_refresh(manual: bool = True):
@@ -550,12 +754,19 @@ def _loading_placeholder(container):
             ui.spinner(size='lg').classes('text-primary')
             ui.label(_('loading_samples')).classes('text-grey-6 tga-sub')
 
-
 def build_board_body():
     if not backend.uploads and backend.refreshing:
         _loading_placeholder(refs['board_container'])
         return
-    ui_board.build_board(backend, refs['board_container'])
+    try:
+        ui_board.build_board(backend, refs['board_container'])
+    except Exception as exc:                             # noqa: BLE001
+        # A swallowed failure here left an EMPTY board with no message anywhere:
+        # the columns were simply missing. Never silent again.
+        import traceback
+        print(f'[board] {type(exc).__name__}: {exc}', flush=True)
+        traceback.print_exc()
+        raise
 
 # ── List ───────────────────────────────────────────────────────
 
@@ -1035,7 +1246,7 @@ def build_settings():
     # scroll area or it becomes unreachable on small windows.
     with ui.scroll_area().classes('h-[calc(100vh-220px)] w-full'):
         with ui.column().classes('gap-4 p-4 w-full max-w-2xl'):
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-appearance'):
                 ui.label(_('appearance_lang')).classes('font-bold tga-title')
                 with ui.row().classes('items-center gap-4'):
                     ui.select({'en': 'English', 'de': 'Deutsch'}, value=cfg.get('language', 'en'),
@@ -1049,7 +1260,7 @@ def build_settings():
                     ui.switch(_('dark_mode'), value=cfg.get('dark_mode', False)) \
                         .props('color=primary') \
                         .on_value_change(lambda e: set_dark_mode(bool(e.value)))
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-instrument'):
                 ui.label(_('instrument')).classes('font-bold tga-title')
                 # Pan-Groesse: Board und save_slot_files lesen num_pans aus der
                 # Config; nach der Aenderung neu zeichnen (x/NUM_SLOTS).
@@ -1103,13 +1314,13 @@ def build_settings():
                     save_setting('gas_default', gas)
 
                 gas_in.on_value_change(_gas_changed)
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-nomad'):
                 ui.label(_('nomad_conn')).classes('font-bold tga-title')
                 url_in = ui.input(_('nomad_url'), value=cfg.get('nomad_url', '')).classes('w-full')
                 pat_in = ui.input(_('api_token'), value=cfg.get('nomad_pat', '')) \
                     .props('type=password').classes('w-full') \
                     .tooltip('NOMAD PAT mit uploads:read/write, entries:read + uploads:process')
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-advanced'):
                 # ALLE frueheren versteckten Schalter in einer Card "Advanced",
                 # je Schalter eine Zeile Klartext (der Operator liest die Zeile).
                 # Genau die Keys aus DEFAULT_CONFIG - nichts doppelt.
@@ -1119,7 +1330,7 @@ def build_settings():
                         .props(f'color={color}') \
                         .on_value_change(lambda e, k=key: save_setting(k, bool(e.value)))
                     ui.label(_(hint_key)).classes('text-xs text-grey-6 tga-sub')
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-trios'):
                 ui.label(_('trios_dirs')).classes('font-bold tga-title')
                 # Two folders, two different jobs. The names alone were not
                 # enough (DIT-202): the operator has to know which one TRIOS
@@ -1140,7 +1351,7 @@ def build_settings():
                 ui.input(_('poll_interval'), value=str(cfg.get('poll_interval', 15))) \
                     .classes('w-40').on_value_change(
                         lambda e: save_setting('poll_interval', int(e.value or 15)))
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-operator'):
                 ui.label(_('op_manage')).classes('font-bold tga-title')
                 # No roster, no PIN: the account is the identity. This panel shows
                 # who is signed in and offers the two ways out (switch = sign out
@@ -1167,7 +1378,7 @@ def build_settings():
                               on_click=start_operator_login) \
                         .props('unelevated dense').classes('self-start')
                 ui.label(_('op_account_hint')).classes('text-xs text-grey-6 tga-sub')
-            with ui.card().classes('w-full gap-3 p-4'):
+            with ui.card().classes('w-full gap-3 p-4 tga-set-updates'):
                 ui.label(_('updates')).classes('font-bold tga-title')
                 with ui.row().classes('items-center gap-3'):
                     ui.button(_('update_now'), on_click=lambda: check_updates(True)) \
@@ -1254,8 +1465,12 @@ def change_language(e):
         save_config(backend.config)
     except Exception:
         pass
+    # The reload rebuilds the page and empties the search INPUT, but the query
+    # lives in ui_board._global_filter (module state, survives the reload). That
+    # mismatch is the reported bug: an empty field while the board kept
+    # filtering. Clear it before reloading so field and state agree.
+    ui_board.clear_global_filter(backend)
     ui.navigate.reload()
-
 
 def set_dark_mode(value: bool):
     """Apply + persist dark mode (config is the single source of truth)."""
@@ -1285,6 +1500,25 @@ def save_settings(url_in, pat_in, imp_in, exp_in):
 
 
 # ── Main page ──────────────────────────────────────────────────
+
+def _neutralise_header_buttons():
+    """Make the header buttons use the row's neutral colour.
+
+    Quasar binds the primary colour inline (no CSS class involved), so CSS
+    cannot override it. Removing the inline colour and the text-primary class
+    hands the colour back to our stylesheet - that is what makes the right-hand
+    buttons look like the tabs instead of standing out in blue.
+    """
+    ui.run_javascript('''
+        (() => {
+          document.querySelectorAll('.tga-topbar .q-btn').forEach(btn => {
+            btn.classList.remove('text-primary');
+            btn.style.removeProperty('color');
+            btn.querySelectorAll('*').forEach(k => k.style.removeProperty('color'));
+          });
+        })()
+    ''')
+
 
 def toggle_detail(open_state=None):
     """Show/hide the right-hand detail panel (small screens: more space
@@ -1388,6 +1622,115 @@ def open_update_dialog(info):
     dlg.open()
 
 
+class _ViewBox:
+    """One view's container, with the ``value`` API the old tab panel had."""
+
+    def __init__(self, key: str, box):
+        self.key = key
+        self.box = box
+
+    @property
+    def value(self):
+        return self.key if self.is_visible() else None
+
+    @value.setter
+    def value(self, key):
+        self.show(key == self.key)
+
+    def is_visible(self) -> bool:
+        try:
+            return bool(self.box.visible)
+        except Exception:                                # noqa: BLE001
+            return True
+
+    def show(self, on: bool):
+        try:
+            self.box.set_visibility(bool(on))
+        except Exception as exc:                         # noqa: BLE001
+            print(f'[view] {type(exc).__name__}: {exc}', flush=True)
+
+
+class _Nav:
+    """The four views as a tiny object with the API the tabs had.
+
+    The views used to be a Quasar tab strip. Quasar controls the gap inside
+    ``.q-tabs__content`` (a 1 px flex gap that no selector would let me change
+    reliably), so the left group could never be spaced like the right one - the
+    two sides measured 80/66/94/67 px tiles on one side and 121/34/95 on the
+    other. They are plain buttons now, built by the same helper as Refresh and
+    Sign out, and this object keeps the call sites unchanged (``set_value`` is
+    what the search uses to jump).
+    """
+
+    def __init__(self):
+        self.buttons: dict = {}
+        self.value = 'tab_board'
+
+    def add(self, key: str, button, on_pick):
+        self.buttons[key] = (button, on_pick)
+
+    def set_value(self, key: str):
+        """Switch to a view, exactly like clicking its button."""
+        key = str(key)
+        for k, (btn, pick) in self.buttons.items():
+            btn.classes(add='tga-tab--active' if k == key else '',
+                        remove='' if k == key else 'tga-tab--active')
+        hit = self.buttons.get(key)
+        if hit:
+            self.value = key
+            hit[1]()
+
+
+def _build_nav() -> _Nav:
+    """Four view buttons, built from the same helper as the action buttons."""
+    nav = _Nav()
+    views = (
+        ('tab_board', 'view_kanban'),
+        ('tab_list', 'view_list'),
+        ('tab_settings', 'settings'),
+        ('tab_log', 'terminal'),
+    )
+    for key, icon in views:
+        btn = ui.button(_(_NAV_KEYS[key]), icon=icon,
+                        on_click=lambda k=key: _switch_view(k)) \
+            .props('flat dense no-caps') \
+            .classes('tga-nav-btn' + (' tga-tab--active' if key == nav.value else ''))
+        btn.classes(remove='text-primary')
+        nav.add(key, btn, lambda k=key: _switch_view(k, redraw=True))
+    return nav
+
+
+_NAV_KEYS = {'tab_board': 'tab_board', 'tab_list': 'tab_list',
+             'tab_settings': 'tab_settings', 'tab_log': 'tab_log'}
+_VIEW_PANEL: dict = {}
+
+
+def _switch_view(key: str, redraw: bool = False):
+    """Show exactly one view.
+
+    Every box is toggled explicitly instead of asking the target box to hide
+    the others: set_visibility only affects the box you call it on, so the
+    old version left Settings and Log on screen together - and never hid the
+    board at all, because the board is the box that starts visible.
+    """
+    # refs belongs to THIS client; _VIEW_PANEL is module state, so a second
+    # window would toggle the first window's boxes and nothing would happen.
+    boxes = refs.get('_view_boxes') or _VIEW_PANEL
+    for k, box in boxes.items():
+        box.show(k == key)
+    nav = refs.get('tabs')
+    if nav is not None:
+        for k, (btn, _pick) in nav.buttons.items():
+            btn.classes(add='tga-tab--active' if k == key else '',
+                        remove='' if k == key else 'tga-tab--active')
+        nav.value = key
+    # Board and list are rebuilt on demand; settings and log render once.
+    if redraw and key in ('tab_board', 'tab_list'):
+        try:
+            redraw_all()
+        except Exception:                            # noqa: BLE001
+            pass
+
 @ui.page('/')
 def index():
     from ui_common import set_i18n
@@ -1425,79 +1768,92 @@ def build_board_shell():
     NOMAD sign-in arrives at the gate. Keeping it in a single function means the
     board markup cannot drift between the two paths.
     """
-    # Tabs (main area left, detail panel right) — h-screen, no page scroll
-    with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
+
+    with ui.row().classes('tga-topbar w-full flex-nowrap'):
+        # Who is working: the audit trail starts here, so it stays
+        # visible. A long name truncates instead of pushing the
+        # controls off the row.
+        with ui.row().classes('tga-who flex-none'):
+            ui.element('div').classes('tga-who-dot')
+            ui.label(str(backend.current_operator() or '')).classes(
+                'tga-who-name tga-title truncate max-w-[14rem]')
+        # One search for the whole app: board, list and the measured
+        # column all read this query. The list used to carry a second
+        # field of its own, which meant two filters with different
+        # scopes and no way to tell which one was active.
+        search_ctl = _SearchController()
+        refs['search_global'] = ui_board.build_global_search(
+            lambda value: apply_global_search(value), search_ctl)
+        # The actions sit right-aligned as one group of equal buttons;
+        # the spacer before them is what puts them on the edge.
+        ui.element('div').classes('flex-1')
+        with ui.row().classes('tga-actions flex-none'):
+            # Navigation sits in the SAME group as the actions: one surface,
+            # one gap, one tile size. Built by the same helper, so a future
+            # padding change cannot drift between the two sides again.
+            refs['tabs'] = _build_nav()
+            _sep = ui.element('div').classes('tga-sep')
+            # Update + sync indicators used to live in the title band;
+            # they stay in the toolbar so the banner still appears.
+            refs['update_box'] = ui.row().classes('items-center gap-2')
+            refs['sync_box'] = ui.row().classes('items-center gap-2')
+            refs['btn_refresh'], refs['refresh_tip'] = \
+                ui_board.build_refresh_button(
+                    lambda: do_refresh(manual=True), len(backend.uploads))
+            # Quasar puts text-primary (blue) on these buttons. A CSS
+            # override kept losing to Quasar's own !important layer, so
+            # the class is removed at the source - one colour for the
+            # whole row without a specificity fight.
+            refs['btn_refresh'].classes(remove='text-primary')
+            # DIT-288: open the folder the app downloads .tprc/.tseq into.
+            ui_board.build_open_folder_button(open_import_folder)
+            # DIT-295: sign-out belongs with the other toolbar controls.
+            refs['btn_signout'] = ui.button(
+                _('op_signout'), icon='logout',
+                on_click=operator_sign_out) \
+                .props('flat dense no-caps') \
+                .classes('tga-signout-btn') \
+                .tooltip(_('op_signout'))
+            refs['btn_signout'].classes(remove='text-primary')
+    # Two panes side by side: the tab content on the left, the detail
+    # panel on the right. The header above is OUTSIDE this row, so the
+    # panel starts at the top of the pane area - not level with the
+    # toolbar it used to run into.
+    with ui.row().classes('tga-panes w-full flex-1 items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
-            # ── Header ────────────────────────────────────────────────
-            # ONE shape language: 34 px tall, 8 px radius, neutral surface.
-            # Before this the row held four different idioms side by side -
-            # a 28 px grey chip with 4 px radius, a 72 px tab strip with no
-            # radius, a 40 px outlined input, and a 32/34 px round action
-            # button. Measured, not guessed: that is what read as "three
-            # different designs next to each other".
-            with ui.row().classes('tga-topbar w-full flex-nowrap'):
-                # Who is working: the audit trail starts here, so it stays
-                # visible. A long name truncates instead of pushing the
-                # controls off the row.
-                with ui.row().classes('tga-who flex-none'):
-                    ui.element('div').classes('tga-who-dot')
-                    ui.label(str(backend.current_operator() or '')).classes(
-                        'tga-who-name tga-title truncate max-w-[14rem]')
-                # The tab strip keeps its natural width: shrinking it hid
-                # List/Settings/Log behind the search field as soon as the
-                # row got tight. The search field is the flexible part.
-                with ui.tabs().classes('tga-tabs flex-none flex-nowrap') as tabs:
-                    tab_board = ui.tab(_('tab_board'), icon='view_kanban')
-                    tab_list = ui.tab(_('tab_list'), icon='view_list')
-                    tab_settings = ui.tab(_('tab_settings'), icon='settings')
-                    tab_log = ui.tab(_('tab_log'), icon='terminal')
-                # One search for the whole app: board, list and the measured
-                # column all read this query. The list used to carry a second
-                # field of its own, which meant two filters with different
-                # scopes and no way to tell which one was active.
-                refs['search_global'] = ui_board.build_global_search(
-                    lambda value: apply_global_search(value))
-                # The actions sit right-aligned as one group of equal buttons;
-                # the spacer before them is what puts them on the edge.
-                ui.element('div').classes('flex-1')
-                with ui.row().classes('tga-actions flex-none'):
-                    # Update + sync indicators used to live in the title band;
-                    # they stay in the toolbar so the banner still appears.
-                    refs['update_box'] = ui.row().classes('items-center gap-2')
-                    refs['sync_box'] = ui.row().classes('items-center gap-2')
-                    refs['btn_refresh'], refs['refresh_tip'] = \
-                        ui_board.build_refresh_button(
-                            lambda: do_refresh(manual=True), len(backend.uploads))
-                    # DIT-288: open the folder the app downloads .tprc/.tseq into.
-                    ui_board.build_open_folder_button(open_import_folder)
-                    # DIT-295: sign-out belongs with the other toolbar controls.
-                    ui.button(_('op_signout'), icon='logout',
-                              on_click=operator_sign_out) \
-                        .props('flat dense no-caps') \
-                        .classes('tga-signout-btn') \
-                        .tooltip(_('op_signout'))
-                    # No detail-panel toggle in the header. The panel opens
-                    # from a card and closes with its own x - a global switch
-                    # up here was one control too many for the operator.
-            # animated=False: the slide transition cost ~18 frames (~300 ms) on
-            # every switch, and on a lab PC that reads as "it hangs". Nothing
-            # here needs the animation - the panels are kept alive, so the
-            # swap is a visibility flip.
-            with ui.tab_panels(tabs, value=tab_board, animated=False,
-                               keep_alive=True).classes('w-full flex-1 min-h-0'):
-                with ui.tab_panel(tab_board):
-                    refs['board_container'] = ui.column().classes('w-full')
-                with ui.tab_panel(tab_list):
-                    refs['list_container'] = ui.column().classes('w-full')
-                with ui.tab_panel(tab_settings):
-                    build_settings()
-                with ui.tab_panel(tab_log):
-                    refs['log_container'] = ui.column().classes('w-full gap-0 p-2')
+            # Four views, all built once and kept in the DOM; switching is a
+            # visibility flip, which is why it is instant. They used to be
+            # Quasar tab panels, which brought the tab strip's own layout with
+            # them.
+            with ui.element('div').classes('tga-views w-full flex-1 min-h-0'):
+                refs['_view_boxes'] = {}
+                for key in ('tab_board', 'tab_list', 'tab_settings', 'tab_log'):
+                    box = ui.column().classes('tga-view w-full gap-0')
+                    if key != 'tab_board':
+                        box.set_visibility(False)
+                    _VIEW_PANEL[key] = _ViewBox(key, box)
+                    refs['_view_boxes'][key] = _VIEW_PANEL[key]
+                    with box:
+                        if key == 'tab_board':
+                            refs['board_container'] = ui.column().classes('w-full')
+                        elif key == 'tab_list':
+                            refs['list_container'] = ui.column().classes('w-full')
+                        elif key == 'tab_settings':
+                            build_settings()
+                        else:
+                            refs['log_container'] = ui.column().classes('w-full gap-0 p-2')
 
         # Detail panel: fixed right column (collapsible — see toggle_detail)
-        with ui.column().classes('w-80 min-w-80 border-l border-grey-3 min-h-0') as detail_col:
+        with ui.column().classes('tga-detail w-80 min-w-80 border-l border-grey-3 min-h-0 overflow-y-auto') as detail_col:
             refs['detail_col'] = detail_col
-            refs['detail_container'] = ui.column().classes('w-full')
+            refs['detail_container'] = ui.column().classes('w-full min-h-0')
+    # Quasar/Vue writes the primary colour INLINE on these buttons (no
+    # stylesheet class, so no CSS selector can win against it - verified: no
+    # 'text-primary' rule exists in any sheet, the value comes from Vue's
+    # binding). The only reliable fix is to strip the inline colour and the
+    # class from the DOM once the row exists.
+    ui.timer(0.6, _neutralise_header_buttons, once=True)
+
     # Update check runs once, after the page is up (off the UI thread).
     ui.timer(2.0, lambda: check_updates(False), once=True)
 
@@ -1562,14 +1918,21 @@ def build_board_shell():
 
     ui.keyboard(on_key=on_key)
 
+    # A fresh page has an empty board. Forget what the previous client painted,
+    # or the fingerprint guard will think "nothing changed" and never draw.
+    _last_paint['fp'] = None
+    _last_paint['force'] = True
+
     # Wire callbacks
     ui_board.on_open_detail = open_detail
+    ui_board.on_flash_card = _flash_card
     ui_board.on_selection_change = update_action_bar
     ui_board.on_redraw = redraw_all
     ui_board.on_status_changed = redraw_all
     ui_board.on_assign_slots = action_assign_slots
     ui_board.on_download_pan = action_download_pan
     ui_list.on_open_detail = open_detail
+    ui_list.on_flash_card = _flash_card
     ui_list.on_selection_change = update_action_bar
     ui_list.on_redraw = redraw_all
     ui_detail.on_status_changed = redraw_all
@@ -1587,7 +1950,15 @@ def build_board_shell():
     # Lock the page height so only the board columns scroll internally
     ui.query('body').classes('overflow-hidden h-screen')
     ui.query('.q-page').classes('h-screen overflow-hidden')
-    ui.timer(30.0, lambda: do_refresh(manual=False))
+    # One poll timer, always: a page reload leaves the previous client's timer
+    # running against dead elements - that is the "Client has been deleted"
+    # flood, and it also means two clients refresh against each other.
+    for old_timer in list(refs.get('_timers', [])):
+        try:
+            old_timer.deactivate()
+        except Exception:                                # noqa: BLE001
+            pass
+    refs['_timers'] = [ui.timer(30.0, lambda: _poll_tick())]
     ui.timer(float(backend.config.get('poll_interval', 15)), watcher_tick_async)
 
 async def watcher_tick_async():
@@ -1806,4 +2177,11 @@ if __name__ in {'__main__', '__mp_main__'}:
            # the token to 127.0.0.1. TGA_HOST remains an explicit escape hatch:
            # if somebody sets it, that value is honoured.
            host=os.environ.get('TGA_HOST', '127.0.0.1'),
+           # NiceGUI defaults to show=True, which launches the default
+           # browser on every start. For the packaged EXE that is intended
+           # (the operator has no URL bar), but when the app is started from
+           # source for testing it spawns a window nobody asked for - and
+           # every restart leaves another one behind. TGA_SHOW=0 keeps the
+           # server headless; the default stays as before.
+           show=os.environ.get('TGA_SHOW', '1') != '0',
            reload=False)
