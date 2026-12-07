@@ -1,9 +1,9 @@
 {
-  "version": "1.6.2",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.2/TGA_Operator.exe",
-  "sha256": "2b0c8f815f0caac90da6df4d0a06a5198bc24bbeecde4406ff41a5b9901ccac4",
-  "size": 41545106,
-  "notes": "Suche im Kopf hat jetzt ein Lupensymbol und sitzt direkt neben den Tabs; die Aktionsknoepfe stehen rechts am Rand. Der Panel-Knopf ist ein Sidebar-Symbol statt eines Pfeils. Hell und dunkel geprueft.",
-  "mandatory": false,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.2"
+  "version": "1.7.0",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.7.0/TGA_Operator.exe",
+  "sha256": "06730b9b76f3054def16e01447cb5b91d2f7d52102e681658518d2c4d73aea5a",
+  "size": 41545370,
+  "notes": "Kopfzeile neu: alle Elemente gleich hoch mit gleichen Rundungen, Tabs als Pills, Suche wie im Entwurf. Eine Suche fuer Board und List. Detail-Panel-Knopf oben entfernt. Haelt bis 700 px Fensterbreite.",
+  "mandatory": true,
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.7.0"
 }
