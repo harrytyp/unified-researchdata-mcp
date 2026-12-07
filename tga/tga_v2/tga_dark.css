@@ -352,4 +352,38 @@ body.body--dark .tga-actions .q-btn:hover {
     background: #252525;
     color: #ffffff !important;
 }
+
+/* ── Header, narrow windows ─────────────────────────────────────────────
+ * The row has to survive a small window without pushing the refresh button
+ * out of the viewport (check_header_fit.py goes down to 700 px). The tabs
+ * and the search are the essentials; everything else gives way in order of
+ * how rarely it is used. Sacrificed in this order:
+ *   1. the sign-out label (icon stays, tooltip carries the word)
+ *   2. the folder button (also reachable from Settings)
+ *   3. the operator NAME (the dot keeps the colour cue; the detail panel
+ *      still shows who works on what)
+ */
+@media (max-width: 1080px) {
+    .tga-topbar { gap: 6px; padding: 0 12px; }
+    .tga-who { padding: 0 8px; }
+    .tga-who-name { max-width: 6rem; }
+    .tga-tabs .q-tab { padding: 0 9px; }
+    .tga-global-search { min-width: 110px; }
+}
+@media (max-width: 980px) {
+    /* Sign out keeps its icon, loses the word. !important is needed: the
+     * label is Tailwind's .block utility, and the utilities layer wins
+     * over @layer overrides regardless of specificity - the plain
+     * display:none silently did nothing and the button overflowed the
+     * viewport by 40 px. */
+    .tga-signout-btn .q-btn__content > span.block { display: none !important; }
+    .tga-signout-btn { padding: 0 8px; }
+}
+@media (max-width: 900px) {
+    .tga-open-folder-btn { display: none !important; }
+}
+@media (max-width: 850px) {
+    .tga-who-name { display: none; }
+    .tga-who { padding: 0 9px; }
+}
 }

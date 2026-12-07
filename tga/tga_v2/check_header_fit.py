@@ -29,12 +29,20 @@ READ = """(() => {
   });
   const field = document.querySelector('.tga-global-search');
   const refresh = document.querySelector('.tga-refresh-btn');
+  // Sign-out overflowed the viewport by 40 px while the test stayed green,
+  // because it was the one control the check did not look at. Every element
+  // that can be pushed out has to be asserted, not just the tab strip.
+  const signout = document.querySelector('.tga-signout-btn');
+  const right = (el) => el ? Math.round(el.getBoundingClientRect().right) : null;
   return {
     width: window.innerWidth,
     tabsTotal: tabs.length,
     tabsVisible: inView.map(t => (t.innerText || '').split('\\n').pop().trim()),
     searchVisible: !!field && field.getBoundingClientRect().width > 40,
     refreshVisible: !!refresh && refresh.getBoundingClientRect().right <= window.innerWidth + 1,
+    signoutVisible: !!signout && signout.getBoundingClientRect().right <= window.innerWidth + 1,
+    rightmost: Math.max(...Array.from(document.querySelectorAll('.tga-topbar *'))
+                        .map(e => right(e)).filter(v => v !== null)),
     bodyOverflow: document.body.scrollWidth > window.innerWidth + 2,
   };
 })()"""
@@ -69,13 +77,14 @@ with sync_playwright() as pw:
         state = page.evaluate(READ)
         missing = 4 - len(state["tabsVisible"])
         ok = (missing == 0 and state["searchVisible"] and state["refreshVisible"]
-              and not state["bodyOverflow"])
+              and state["signoutVisible"] and not state["bodyOverflow"])
         if not ok:
             failures.append((width, state))
         print(f"  {width:5}px  tabs {len(state['tabsVisible'])}/4 "
               f"{'OK ' if missing == 0 else 'FEHLEN ' + str(missing)}"
               f"  suche={'ja' if state['searchVisible'] else 'NEIN'}"
               f"  refresh={'ja' if state['refreshVisible'] else 'NEIN'}"
+              f"  signout={'ja' if state['signoutVisible'] else 'NEIN'}"
               f"  {'ueberlauf' if state['bodyOverflow'] else ''}")
         if missing:
             print(f"           sichtbar: {state['tabsVisible']}")
