@@ -6,7 +6,7 @@ Python, dark-mode safe via tga-* CSS classes, no JavaScript.
 from nicegui import ui
 
 from backend import Backend, STATUS_LABELS, i18n
-from ui_board import matches_filter
+from ui_board import global_filter, matches_filter
 from ui_common import STATUS_COLORS, selected, toggle_select, column_header, _
 
 on_open_detail = None
@@ -21,28 +21,17 @@ _sort = ('created', False)
 def build_list(backend: Backend, container: ui.column):
     container.clear()
     with container:
-        state = {'filter': '', 'status': 'alle'}
+        # The header owns the query; read it so the list shows what the board
+        # shows. NO_FILTER when the header is empty.
+        state = {'filter': global_filter().strip().lower(), 'status': 'alle'}
 
         # Toolbar: filter + status filter
         with ui.row().classes('items-center gap-2 w-full px-2 py-1'):
-            # Same filter as the board's measured column (ui_board.matches_filter):
-            # one search that covers sample name, id, pan, procedure, author,
-            # date, comments and flags. Binding the DOM input event, not
-            # on_value_change - the latter does not fire per keystroke on a
-            # Quasar q-input, which made typing look like it did nothing.
-            list_search = ui.input(placeholder=_('filter_ph')) \
-                .props('icon=search clearable dense') \
-                .classes('w-72 tga-list-search')
-
-            def _list_filter(value: str) -> None:
-                state.update(filter=(value or '').lower())
-                render_rows(backend, body, state)
-
-            list_search.on('input',
-                           lambda e: _list_filter(e.args if isinstance(e.args, str)
-                                                  else list_search.value),
-                           js_handler='(e) => emit(e.target.value)')
-            list_search.on('clear', lambda e: _list_filter(''))
+            # No own search field: the header carries ONE query that applies to
+            # the board and the list alike. A second field here meant two filters
+            # with different scopes and no way to tell which was active -
+            # reported as "the search only works for the board, the list has its
+            # own, which is nonsense".
             ui.select({'alle': (_('all_statuses') if backend.config.get('language')=='de' else 'All statuses'),
                     **{s: i18n(backend.config, s) for s in STATUS_LABELS}}, value='alle',
                       label=_('status')).classes('w-44') \

@@ -366,6 +366,15 @@ _load_dark_css()
 refs = {}
 
 
+# ── Global search ─────────────────────────────────────────────
+# One query, every view. The board rebuilds its column bodies only (so the
+# input keeps the caret); the list is rebuilt, but it no longer owns an
+# input of its own, so there is nothing to lose focus on.
+def apply_global_search(value):
+    ui_board.set_global_filter(backend, value, refs.get('board_container'))
+    if 'list_container' in refs:
+        build_list_body()
+
 def redraw_all():
     """Rebuild board + list + detail after any state change."""
     if 'board_container' in refs:
@@ -1285,9 +1294,6 @@ def toggle_detail(open_state=None):
     else:
         refs['detail_open'] = bool(open_state)
     refs['detail_col'].set_visibility(refs['detail_open'])
-    icon = 'view_sidebar' if refs['detail_open'] else 'view_sidebar'
-    if 'btn_detail' in refs:
-        refs['btn_detail'].props(f'icon={icon}')
 
 
 async def _auto_fit_detail():
@@ -1422,59 +1428,57 @@ def build_board_shell():
     # Tabs (main area left, detail panel right) — h-screen, no page scroll
     with ui.row().classes('w-full flex-1 items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
-            with ui.row().classes('w-full items-center gap-2 flex-nowrap'):
-                # Who is working: the audit trail starts here, so it is always
-                # visible. It moved out of the old title band into the toolbar;
-                # a long name truncates instead of pushing the controls off.
-                with ui.row().classes('items-center gap-1 px-2 py-1 rounded min-w-0 '
-                                      'bg-grey-2 tga-operator-chip'):
-                    ui.icon('badge').classes('text-primary text-base')
+            # ── Header ────────────────────────────────────────────────
+            # ONE shape language: 34 px tall, 8 px radius, neutral surface.
+            # Before this the row held four different idioms side by side -
+            # a 28 px grey chip with 4 px radius, a 72 px tab strip with no
+            # radius, a 40 px outlined input, and a 32/34 px round action
+            # button. Measured, not guessed: that is what read as "three
+            # different designs next to each other".
+            with ui.row().classes('tga-topbar w-full flex-nowrap'):
+                # Who is working: the audit trail starts here, so it stays
+                # visible. A long name truncates instead of pushing the
+                # controls off the row.
+                with ui.row().classes('tga-who flex-none'):
+                    ui.element('div').classes('tga-who-dot')
                     ui.label(str(backend.current_operator() or '')).classes(
-                        'text-sm font-bold tga-title tga-operator-name '
-                        'truncate max-w-[18rem]')
+                        'tga-who-name tga-title truncate max-w-[14rem]')
                 # The tab strip keeps its natural width: shrinking it hid
-                # List/Settings/Log behind the search field as soon as the header
-                # got tight. The search field is the flexible part instead.
-                with ui.tabs().classes('flex-none flex-nowrap') as tabs:
+                # List/Settings/Log behind the search field as soon as the
+                # row got tight. The search field is the flexible part.
+                with ui.tabs().classes('tga-tabs flex-none flex-nowrap') as tabs:
                     tab_board = ui.tab(_('tab_board'), icon='view_kanban')
                     tab_list = ui.tab(_('tab_list'), icon='view_list')
                     tab_settings = ui.tab(_('tab_settings'), icon='settings')
                     tab_log = ui.tab(_('tab_log'), icon='terminal')
-                # One search for the whole board: the operator knows the sample,
-                # not which column it is in. It narrows every column at once.
+                # One search for the whole app: board, list and the measured
+                # column all read this query. The list used to carry a second
+                # field of its own, which meant two filters with different
+                # scopes and no way to tell which one was active.
                 refs['search_global'] = ui_board.build_global_search(
-                    lambda value: ui_board.set_global_filter(
-                        backend, value, refs.get('board_container')))
-                # No ml-auto: the search belongs with the navigation, not glued
-                # to the action icons. The flexible gap sits between search and
-                # actions instead of between tabs and search.
-                refs['search_global'].classes('ml-2')
-                # Actions sit flush right: without this the header ended 60-100 px
-                # short of the edge and read as left-heavy.
+                    lambda value: apply_global_search(value))
+                # The actions sit right-aligned as one group of equal buttons;
+                # the spacer before them is what puts them on the edge.
                 ui.element('div').classes('flex-1')
-                # Update + sync indicators used to sit in the title band; keep
-                # them in the toolbar so the banner and spinner still appear.
-                refs['update_box'] = ui.row().classes('items-center gap-2')
-                refs['sync_box'] = ui.row().classes('items-center gap-2')
-                # A bare chevron among the actions read as "go back" - it opens
-                # the detail panel. A panel icon says what it does, and the
-                # tooltip names it.
-                refs['btn_detail'] = ui.button('', on_click=lambda: toggle_detail()) \
-                    .props('icon=view_sidebar flat round dense') \
-                    .tooltip('Detail-Panel ein/aus')
-                refs['btn_refresh'], refs['refresh_tip'] = \
-                    ui_board.build_refresh_button(
-                        lambda: do_refresh(manual=True), len(backend.uploads))
-                # DIT-288: open the folder the app downloads .tprc/.tseq into.
-                ui_board.build_open_folder_button(open_import_folder)
-                # DIT-295: sign-out belongs with the other toolbar controls on
-                # the right, not as a prominent button next to the name. It
-                # still calls the one handler, so the behaviour is unchanged.
-                ui.button(_('op_signout'), icon='logout',
-                          on_click=operator_sign_out) \
-                    .props('flat dense no-caps') \
-                    .classes('tga-signout-btn') \
-                    .tooltip(_('op_signout'))
+                with ui.row().classes('tga-actions flex-none'):
+                    # Update + sync indicators used to live in the title band;
+                    # they stay in the toolbar so the banner still appears.
+                    refs['update_box'] = ui.row().classes('items-center gap-2')
+                    refs['sync_box'] = ui.row().classes('items-center gap-2')
+                    refs['btn_refresh'], refs['refresh_tip'] = \
+                        ui_board.build_refresh_button(
+                            lambda: do_refresh(manual=True), len(backend.uploads))
+                    # DIT-288: open the folder the app downloads .tprc/.tseq into.
+                    ui_board.build_open_folder_button(open_import_folder)
+                    # DIT-295: sign-out belongs with the other toolbar controls.
+                    ui.button(_('op_signout'), icon='logout',
+                              on_click=operator_sign_out) \
+                        .props('flat dense no-caps') \
+                        .classes('tga-signout-btn') \
+                        .tooltip(_('op_signout'))
+                    # No detail-panel toggle in the header. The panel opens
+                    # from a card and closes with its own x - a global switch
+                    # up here was one control too many for the operator.
             # animated=False: the slide transition cost ~18 frames (~300 ms) on
             # every switch, and on a lab PC that reads as "it hangs". Nothing
             # here needs the animation - the panels are kept alive, so the
@@ -1500,8 +1504,6 @@ def build_board_shell():
     # Apply the startup state: panel collapsed until a card is clicked.
     if not refs.get('detail_open', False):
         refs['detail_col'].set_visibility(False)
-        if 'btn_detail' in refs:
-            refs['btn_detail'].props('icon=view_sidebar')
 
     # Action bar (footer, hidden until selection)
     with ui.footer() as footer:
