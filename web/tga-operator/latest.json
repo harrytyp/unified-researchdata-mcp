@@ -1,9 +1,9 @@
 {
-  "version": "1.7.0",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.7.0/TGA_Operator.exe",
-  "sha256": "06730b9b76f3054def16e01447cb5b91d2f7d52102e681658518d2c4d73aea5a",
-  "size": 41545370,
-  "notes": "Kopfzeile neu: alle Elemente gleich hoch mit gleichen Rundungen, Tabs als Pills, Suche wie im Entwurf. Eine Suche fuer Board und List. Detail-Panel-Knopf oben entfernt. Haelt bis 700 px Fensterbreite.",
+  "version": "1.8.1",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.8.1/TGA_Operator.exe",
+  "sha256": "c5ff21145205a83f93067777c486d4262c5a7eb58a3b1ddc459a871c1efc1011",
+  "size": 43044998,
+  "notes": "Navigation und Aktionen sehen gleich aus (gleiche Hoehe, gleiche Abstaende). Dunkelmodus: Probenkarten lesbar, keine weisse Flaeche mehr. Detail-Panel beginnt unter der Kopfzeile und scrollt. Strg+F springt ins Suchfeld, Treffer leuchten kurz auf.",
   "mandatory": true,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.7.0"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.8.1"
 }
