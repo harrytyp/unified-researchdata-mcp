@@ -1,9 +1,9 @@
 {
-  "version": "1.6.1",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.1/TGA_Operator.exe",
-  "sha256": "1de6e11ab215f54813ac98be842e358851418f694e0661209fd3fd0cfb9746e5",
-  "size": 41542566,
-  "notes": "Behebt 1.6.0: die Kopfzeile hat die Tabs verdeckt - List, Settings und Log waren bei gedraengtem Platz nicht sichtbar. Tabs behalten jetzt ihre Breite, das Suchfeld gibt zuerst nach. Geprueft von 1600 bis 700 px.",
-  "mandatory": true,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.1"
+  "version": "1.6.2",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.6.2/TGA_Operator.exe",
+  "sha256": "2b0c8f815f0caac90da6df4d0a06a5198bc24bbeecde4406ff41a5b9901ccac4",
+  "size": 41545106,
+  "notes": "Suche im Kopf hat jetzt ein Lupensymbol und sitzt direkt neben den Tabs; die Aktionsknoepfe stehen rechts am Rand. Der Panel-Knopf ist ein Sidebar-Symbol statt eines Pfeils. Hell und dunkel geprueft.",
+  "mandatory": false,
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.6.2"
 }
