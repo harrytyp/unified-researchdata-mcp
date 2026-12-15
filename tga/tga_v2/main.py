@@ -1247,10 +1247,14 @@ def _build_operator_login_landing():
 
 def build_settings():
     cfg = backend.config
-    # Same scroll pattern as the board columns: the page itself is
-    # overflow-hidden (see index()), so a tall settings list needs its own
-    # scroll area or it becomes unreachable on small windows.
-    with ui.scroll_area().classes('h-[calc(100vh-220px)] w-full'):
+    # The page itself is overflow-hidden (see index()), so a tall settings
+    # list needs its own scroll area or it becomes unreachable on small
+    # windows. It fills the view (flex-1) instead of a fixed
+    # calc(100vh-220px): that guess was 118 px more than header and padding
+    # take, which left an empty band under the settings and ended the
+    # scrollbar above it. The pane row has the window's height since the
+    # detail-panel scroll fix, so the remaining height is simply what is left.
+    with ui.scroll_area().classes('w-full flex-1 min-h-0'):
         with ui.column().classes('gap-4 p-4 w-full max-w-2xl'):
             with ui.card().classes('w-full gap-3 p-4 tga-set-appearance'):
                 ui.label(_('appearance_lang')).classes('font-bold tga-title')
@@ -1838,6 +1842,10 @@ def build_board_shell():
                 refs['_view_boxes'] = {}
                 for key in ('tab_board', 'tab_list', 'tab_settings', 'tab_log'):
                     box = ui.column().classes('tga-view w-full gap-0')
+                    if key == 'tab_settings':
+                        # Settings fills the pane: its scroll area takes the
+                        # height that is left (see build_settings).
+                        box.classes('flex-1 min-h-0')
                     if key != 'tab_board':
                         box.set_visibility(False)
                     _VIEW_PANEL[key] = _ViewBox(key, box)
