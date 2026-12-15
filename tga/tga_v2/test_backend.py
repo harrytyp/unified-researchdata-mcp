@@ -9,7 +9,7 @@ os.environ['HOME'] = _tmp
 os.environ['USERPROFILE'] = _tmp
 sys.path.insert(0, str(Path(__file__).parent))
 
-from backend import Backend, load_config, save_config, slot_filename, STATUSES, procedure_label
+from backend import Backend, load_config, save_config, slot_filename, STATUSES, procedure_label, segment_kind
 
 class FakeClient:
     def __init__(self):
@@ -25,7 +25,7 @@ class FakeClient:
                 'main_author': {'user_id': 'u1', 'name': 'Kolja Knodel'},
                 'data': {'sample': {'sample_name': 'Probe A'},
                          'procedure_name': '10K_min',
-                         'temperature_segments': [{'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]}}
+                         'temperature_segments': [{'m_def': 'instrument_data.schema.RampSegment', 'end_temp': 400, 'rate': 10}]}}
         if uid == 'BBB222':
             base['data']['sample']['sample_name'] = 'Probe B'
             base['data']['procedure_name'] = None
@@ -65,9 +65,22 @@ assert a['procedure'] == '10K_min', a['procedure']
 assert a['author'] == 'Kolja Knodel', a['author']
 assert a['has_tprc'] and not a['has_tri']
 bb = [r for r in rows if r['upload_id'] == 'BBB222'][0]
-assert bb['procedure'] == '1 Seg: ramp', f"Fallback procedure: {bb['procedure']}"
+assert bb['procedure'] == '1 Seg: Ramp', f"Fallback procedure: {bb['procedure']}"
 assert bb['has_tri']
 print('1. Refresh + Metadaten OK (3 Uploads, author/procedure/fallback)')
+
+# 1b. Segment type: the schema carries it in m_def, not in a 'segment_type'
+# field - reading 'segment_type' showed '?' for every row in the detail table.
+_S = 'instrument_data.schema.'
+assert segment_kind({'m_def': _S + 'RampSegment', 'end_temp': 900, 'rate': 20}) == 'Ramp'
+assert segment_kind({'m_def': _S + 'IsothermalSegment', 'duration_min': 30}) == 'Isothermal'
+assert segment_kind({'m_def': _S + 'MassFlowSegment', 'flow_rate': 50}) == 'Mass Flow'
+assert segment_kind({'m_def': _S + 'BalanceFlowSegment', 'flow_rate': 40}) == 'Balance Flow'
+assert segment_kind({'segment_type': 'isothermal'}) == 'Isothermal'
+assert segment_kind({'duration_min': 5}) == 'Isothermal'
+assert segment_kind({'end_temp': 400, 'rate': 10}) == 'Ramp'
+assert segment_kind({}) == '?' and segment_kind(None) == '?'
+print('1b. Segment-Typ aus m_def OK')
 
 # 2. Status-Auto: BBB222 hat .tri -> measured
 assert b.display_status('BBB222', has_result=True) == 'measured'
@@ -526,9 +539,9 @@ def test_dit290_batch_export_writes_into_configured_folder(tmp_path, monkeypatch
     })
     b.uploads = [
         {'upload_id': 'UID-A', 'sample': 'Probe A', 'procedure': '10K_min',
-         'segments': [{'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]},
+         'segments': [{'m_def': 'instrument_data.schema.RampSegment', 'end_temp': 400, 'rate': 10}]},
         {'upload_id': 'UID-B', 'sample': 'Probe B', 'procedure': '10K_min',
-         'segments': [{'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]},
+         'segments': [{'m_def': 'instrument_data.schema.RampSegment', 'end_temp': 400, 'rate': 10}]},
     ]
 
     result = b.export_batch_tseq(['UID-A', 'UID-B'])

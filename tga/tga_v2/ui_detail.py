@@ -3,7 +3,7 @@ from pathlib import Path
 
 from nicegui import ui
 
-from backend import Backend, STATUS_LABELS, STATUSES, i18n
+from backend import Backend, STATUS_LABELS, STATUSES, i18n, segment_kind
 from ui_common import _, sample_id
 
 on_status_changed = None
@@ -58,9 +58,10 @@ def build_detail(backend: Backend, container: ui.column, uid: str | None):
                 ui.table(
                     rows=[
                         {'n': i + 1,
-                         'type': str(s.get('segment_type', '?')),
+                         'type': segment_kind(s),
                          'end': str(s.get('end_temp', '')),
-                         'rate': str(s.get('rate', '')),
+                         # Flow steps have a flow rate instead of a heating rate.
+                         'rate': str(s.get('rate', s.get('flow_rate', ''))),
                          'dur': str(s.get('duration_min', ''))}
                         for i, s in enumerate(segs) if isinstance(s, dict)
                     ],

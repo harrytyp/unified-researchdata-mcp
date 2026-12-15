@@ -24,7 +24,7 @@ app never swaps itself without the operator confirming it.
    import fail):
 
    ```bash
-   cp tga/tga_v2/{main.py,backend.py,updater.py,version.py} ~/tga-build/
+   cp tga/tga_v2/*.py tga/tga_v2/tga_dark.css tga/tga_v2/tga.png tga/tga_v2/tga.ico ~/tga-build/   # all modules: ui_*.py, ui_common.py etc. are bundled too
    cd ~/tga-build
    env -u PYTHONPATH .venv/Scripts/python.exe -m PyInstaller --noconfirm TGA_Operator.spec
    ls -l dist/TGA_Operator.exe      # ~34 MB; ~440 MB means the wrong interpreter

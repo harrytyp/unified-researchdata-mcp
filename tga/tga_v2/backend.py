@@ -184,6 +184,35 @@ def save_config(cfg):
 
 # ─── Entry metadata helpers ────────────────────────────────────
 
+# The schema has no 'segment_type' field: each procedure step is a subclass
+# (RampSegment, IsothermalSegment, ...) and its type sits in the item's m_def,
+# e.g. 'instrument_data.schema.RampSegment'. Names as TRIOS shows them.
+_SEGMENT_KINDS = (
+    ('isothermal', 'Isothermal'),
+    ('massflow', 'Mass Flow'),
+    ('balanceflow', 'Balance Flow'),
+    ('ramp', 'Ramp'),
+)
+
+
+def segment_kind(seg) -> str:
+    """Display type of one procedure segment: from m_def, else a legacy
+    'segment_type' key, else inferred from the fields it carries; '?' if
+    nothing identifies it."""
+    if not isinstance(seg, dict):
+        return '?'
+    for raw in (seg.get('m_def'), seg.get('segment_type')):
+        key = str(raw or '').rsplit('.', 1)[-1].replace('_', '').replace(' ', '').lower()
+        for needle, label in _SEGMENT_KINDS:
+            if needle in key:
+                return label
+    if seg.get('duration_min') not in (None, ''):
+        return 'Isothermal'
+    if seg.get('end_temp') not in (None, '') or seg.get('rate') not in (None, ''):
+        return 'Ramp'
+    return '?'
+
+
 def procedure_label(ed):
     """procedure_name, else derived description from segments, else empty."""
     name = ed.get('procedure_name')
@@ -191,7 +220,7 @@ def procedure_label(ed):
         return str(name)[:60]
     segs = ed.get('temperature_segments') or []
     if segs:
-        kinds = ', '.join(str(s.get('segment_type', '?')) for s in segs if isinstance(s, dict))
+        kinds = ', '.join(segment_kind(s) for s in segs if isinstance(s, dict))
         return f'{len(segs)} Seg: {kinds}'
     return ''
 

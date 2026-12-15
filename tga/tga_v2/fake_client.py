@@ -25,7 +25,7 @@ class FakeClient:
                 'data': {'sample': {'sample_name': 'Probe A'},
                          'procedure_name': '10K_min',
                          'temperature_segments': [
-                             {'segment_type': 'ramp', 'end_temp': 400, 'rate': 10}]}}
+                             {'m_def': 'instrument_data.schema.RampSegment', 'end_temp': 400, 'rate': 10}]}}
         if uid == 'BBB222':
             base['data']['sample']['sample_name'] = 'Probe B'
             base['data']['procedure_name'] = '5K_iso'
