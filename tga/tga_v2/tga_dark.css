@@ -484,6 +484,40 @@ body.body--dark .text-red-7 {
     overflow-y: auto !important;
     overscroll-behavior: contain;
 }
+/* overflow-y alone never scrolled: a scroll box only scrolls when it is
+ * shorter than its content, and nothing above the panel bounded its height.
+ * .nicegui-content was as tall as its children, so the panel grew with its
+ * content and the overflow-hidden page cut it off at the window edge ("unten
+ * abgeschnitten, scrollen geht nicht"). Giving the page content the window's
+ * height (.q-page is h-screen, see index()) makes the pane row - and with it
+ * the panel - end at the bottom of the window. Scoped with :has() to the
+ * board page; the sign-in gate keeps its own layout.
+ * Checked by check_detail_scroll.py. */
+.nicegui-content:has(> .tga-panes) {
+    height: 100%;
+    flex-wrap: nowrap;
+}
+.nicegui-content:has(> .tga-panes) > .tga-topbar {
+    flex-shrink: 0;                 /* the panes give way, never the header */
+}
+/* Once the panel is bounded, its content must keep its own height and
+ * overflow - a flex child shrinks by default, which squeezed the segment
+ * table to nothing instead of scrolling. */
+.tga-detail > * {
+    flex-shrink: 0;
+}
+/* With cards selected the action bar (.q-footer, position: fixed) lies over
+ * the bottom of the window and covered the end of the panel - the last lines
+ * could not be scrolled into view. Room at the end of the panel lets them
+ * scroll up above the bar. Only while the bar shows (main.py hides it with
+ * set_visibility -> class "hidden"). */
+body:has(.q-footer:not(.hidden)) .tga-detail {
+    padding-bottom: 96px;           /* bar 84 px tall */
+}
+@media (max-width: 1080px) {
+    /* The bar's buttons wrap here: measured 134-182 px tall. */
+    body:has(.q-footer:not(.hidden)) .tga-detail { padding-bottom: 200px; }
+}
 .tga-detail::-webkit-scrollbar {
     width: 8px;
 }

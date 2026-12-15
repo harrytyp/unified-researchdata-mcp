@@ -1819,7 +1819,10 @@ def build_board_shell():
     # panel on the right. The header above is OUTSIDE this row, so the
     # panel starts at the top of the pane area - not level with the
     # toolbar it used to run into.
-    with ui.row().classes('tga-panes w-full flex-1 items-stretch min-h-0'):
+    # flex-nowrap: Quasar's .row wraps by default, and in a wrapping row each
+    # item is as tall as its content, not as tall as the row - the detail
+    # panel then outgrew the window and could not scroll (check_detail_scroll).
+    with ui.row().classes('tga-panes w-full flex-1 flex-nowrap items-stretch min-h-0'):
         with ui.column().classes('flex-1 min-w-0 min-h-0'):
             # Four views, all built once and kept in the DOM; switching is a
             # visibility flip, which is why it is instant. They used to be
