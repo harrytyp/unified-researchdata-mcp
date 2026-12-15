@@ -1,9 +1,9 @@
 {
-  "version": "1.8.1",
-  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.8.1/TGA_Operator.exe",
-  "sha256": "c5ff21145205a83f93067777c486d4262c5a7eb58a3b1ddc459a871c1efc1011",
-  "size": 43044998,
-  "notes": "Navigation und Aktionen sehen gleich aus (gleiche Hoehe, gleiche Abstaende). Dunkelmodus: Probenkarten lesbar, keine weisse Flaeche mehr. Detail-Panel beginnt unter der Kopfzeile und scrollt. Strg+F springt ins Suchfeld, Treffer leuchten kurz auf.",
+  "version": "1.8.2",
+  "url": "https://github.com/harrytyp/unified-researchdata-mcp/releases/download/v1.8.2/TGA_Operator.exe",
+  "sha256": "8b2f9553452cbad02bcaa81c221795fc9f3b7e53e0e26197f9a0dbe721d92f02",
+  "size": 34129760,
+  "notes": "Detail-Panel scrollt bis zum Ende (war unten abgeschnitten). Download-Knopf im Detail-Panel funktioniert: TPRC kommt in den TPRC-Ordner, andere Dateien in den Download-Ordner. Einstellungen nutzen die ganze Fensterhoehe. Segment-Typen (Ramp, Isothermal, ...) statt \"?\".",
   "mandatory": true,
-  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.8.1"
+  "page": "https://github.com/harrytyp/unified-researchdata-mcp/releases/tag/v1.8.2"
 }
