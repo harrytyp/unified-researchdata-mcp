@@ -1,7 +1,7 @@
 """Detail panel: metadata, temperature segments, files (download), NOMAD link."""
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import run, ui
 
 from backend import Backend, STATUS_LABELS, STATUSES, i18n, segment_kind
 from ui_common import _, sample_id
@@ -242,11 +242,33 @@ def file_row(backend: Backend, uid: str, fname: str):
         ui.badge(_('uploaded') if is_result else _('ready')).props(f'color={badge} outline').classes('text-xs')
 
         async def download(f=fname):
+            # Was `ui.run.io_bound`: ui.run is the function that STARTS the app,
+            # so every click failed with "'function' object has no attribute
+            # 'io_bound'". The helper is nicegui.run.
+            # No ui.download either: the packaged EXE is a pywebview window,
+            # which does not save browser downloads. Files go to a folder and
+            # the message says which (same rule as the batch, DIT-290).
             try:
-                data = await ui.run.io_bound(backend.client.download_raw_bytes, uid, f)
-                ui.download.content(bytes(data), Path(f).name)
+                if f.lower().endswith('.tprc'):
+                    # The same path as the action bar and auto-download: the
+                    # purge flows from Settings go into the file and it gets
+                    # the slot name. A raw copy would carry neither.
+                    saved = await run.io_bound(backend.download_tprc, uid)
+                    folder = backend.config.get('trios_import_dir', '')
+                    if saved:
+                        names = ', '.join(Path(p).name for p in saved)
+                        ui.notify(_('dl_saved_in').format(name=names, folder=folder),
+                                  type='positive')
+                    else:
+                        names = ', '.join(backend.tprc_files_in_folder(uid)) or Path(f).name
+                        ui.notify(_('dl_already_in').format(name=names, folder=folder),
+                                  type='info')
+                else:
+                    target = Path(await run.io_bound(backend.save_raw_copy, uid, f))
+                    ui.notify(_('dl_saved_in').format(name=target.name, folder=target.parent),
+                              type='positive')
             except Exception as e:
-                ui.notify(f'Download fehlgeschlagen: {e}', type='negative')
+                ui.notify(f'{_("download")} {_("dl_failed")} {e}', type='negative')
 
         ui.button('', on_click=download).props('icon=download flat round dense')
 

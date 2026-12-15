@@ -1549,6 +1549,48 @@ class Backend:
 
     # ── Downloads / uploads ────────────────────────────────────
 
+    def tprc_files_in_folder(self, uid):
+        """Names of this upload's .tprc files already in the TPRC folder.
+
+        download_tprc() returns only what it wrote, so for a file that
+        auto-download had already placed it returns nothing - the detail
+        panel uses this to say where the file is instead.
+        """
+        folder = Path(self.config.get('trios_import_dir', '') or '.')
+        return sorted(name for name, owner in self.file_owner.items()
+                      if owner == uid and name.lower().endswith('.tprc')
+                      and (folder / name).exists())
+
+    def save_raw_copy(self, uid, fname, folder=None):
+        """Fetch one raw file of an upload into a folder; returns its path.
+
+        For the detail panel's download button on non-.tprc files (results).
+        Default folder is the user's Downloads - never the Results folder,
+        which the watcher would upload again. An existing file is kept: the
+        copy gets " (1)", " (2)", ... like a browser download.
+        """
+        folder = Path(folder or (Path.home() / 'Downloads'))
+        folder.mkdir(parents=True, exist_ok=True)
+        name = Path(fname).name
+        dest = folder / name
+        n = 1
+        while dest.exists():
+            dest = folder / f'{Path(name).stem} ({n}){Path(name).suffix}'
+            n += 1
+        data = self.client.download_raw_bytes(uid, fname)
+        tmp = folder / f'.tmp_{dest.name}'
+        try:
+            tmp.write_bytes(bytes(data))
+            os.replace(tmp, dest)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        self.log(f'Saved {name} to {dest}', 'ok')
+        return str(dest)
+
     def download_tprc(self, uid, import_dir=None):
         """Download all .tprc of one upload; returns list of saved paths.
 

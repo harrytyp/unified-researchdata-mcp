@@ -621,3 +621,65 @@ def test_dit282_pick_up_operator_login(tmp_path, monkeypatch):
     assert b.pick_up_operator_login() is True
     assert b.client is client
     assert calls == [1]
+
+
+# ── Detail panel download button ────────────────────────────────────────────
+# The button failed on every click ("'function' object has no attribute
+# 'io_bound'"). Its .tprc path is download_tprc (tested elsewhere); these pin
+# the two helpers it added.
+class _RawClient:
+    def __init__(self):
+        self.calls = []
+
+    def download_raw_bytes(self, uid, rel):
+        self.calls.append((uid, rel))
+        return b'result-bytes'
+
+
+def test_save_raw_copy_writes_to_folder_and_keeps_existing(tmp_path, monkeypatch):
+    import copy
+    import backend as B
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+    b = B.Backend(client=_RawClient())
+    b.config = copy.deepcopy(B.DEFAULT_CONFIG)
+    folder = tmp_path / 'Downloads'
+
+    first = Path(b.save_raw_copy('UID-A', 'results/Probe_A.tri', folder))
+    assert first == folder / 'Probe_A.tri'
+    assert first.read_bytes() == b'result-bytes'
+    assert b.client.calls == [('UID-A', 'results/Probe_A.tri')]
+
+    # A second download never overwrites the first: browser-style " (1)".
+    second = Path(b.save_raw_copy('UID-A', 'results/Probe_A.tri', folder))
+    assert second == folder / 'Probe_A (1).tri'
+    assert first.exists() and second.exists()
+    assert not list(folder.glob('.tmp_*'))
+
+
+def test_save_raw_copy_defaults_to_downloads_not_results(tmp_path, monkeypatch):
+    """The Results folder is watched and uploaded - a copy must never land there."""
+    import copy
+    import backend as B
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+    monkeypatch.setattr(B.Path, 'home', classmethod(lambda cls: tmp_path))
+    b = B.Backend(client=_RawClient())
+    b.config = copy.deepcopy(B.DEFAULT_CONFIG)
+    b.config['trios_export_dir'] = str(tmp_path / 'Results')
+
+    target = Path(b.save_raw_copy('UID-A', 'Probe_A.json'))
+    assert target.parent == tmp_path / 'Downloads'
+    assert not (tmp_path / 'Results').exists()
+
+
+def test_tprc_files_in_folder_lists_only_present_files_of_that_upload(tmp_path, monkeypatch):
+    import copy
+    import backend as B
+    monkeypatch.setattr(B, 'CONFIG_FILE', tmp_path / '.tga_nomad_config.json')
+    b = B.Backend(client=None)
+    b.config = copy.deepcopy(B.DEFAULT_CONFIG)
+    b.config['trios_import_dir'] = str(tmp_path)
+    (tmp_path / 'Probe_A_03.tprc').write_bytes(b'x')
+    (tmp_path / 'Probe_B.tprc').write_bytes(b'x')
+    b.file_owner = {'Probe_A_03.tprc': 'UID-A', 'Probe_B.tprc': 'UID-B',
+                    'Gone.tprc': 'UID-A', 'Probe_A.tri': 'UID-A'}
+    assert b.tprc_files_in_folder('UID-A') == ['Probe_A_03.tprc']

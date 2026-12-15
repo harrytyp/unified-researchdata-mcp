@@ -194,6 +194,12 @@ STRINGS = {
     'to_slot_auto': {'en': '(auto)', 'de': '(auto)'},
     'status_to': {'en': 'Status → ', 'de': 'Status → '},
     'downloads_done': {'en': 'Downloads done', 'de': 'Downloads fertig'},
+    'download': {'en': 'Download', 'de': 'Download'},
+    # Detail panel download button: the file lands in a folder, so say which.
+    'dl_saved_in': {'en': 'Saved: {name} in {folder}',
+                    'de': 'Gespeichert: {name} in {folder}'},
+    'dl_already_in': {'en': 'Already in the TPRC folder: {name} ({folder})',
+                      'de': 'Liegt schon im TPRC-Ordner: {name} ({folder})'},
     'dl_failed': {'en': 'failed:', 'de': 'fehlgeschlagen:'},
     'not_enough_slots': {'en': 'Not enough free slots', 'de': _('not_enough_slots')},
     'result_uploaded': {'en': 'Result uploaded + processing triggered',
