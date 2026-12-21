@@ -25,6 +25,18 @@ Normalizer runs ──► Detects elabFTW experiment ID
   Done
 ```
 
+### 2b. Native eLabFTW 6.1 webhooks (signed receiver)
+
+eLabFTW 6.1 can POST entity change events itself (API-configured, scope instance/team/user).
+The Flask service in `webhook.py` accepts them at `POST /webhooks/elabftw`:
+
+* verifies `X-Elabftw-Signature` (HMAC-SHA256 over the raw body, secret in
+  `config.yaml` under `elabftw.webhook_secret` or `ELABFTW_WEBHOOK_SECRET`),
+* deduplicates retries by `X-Elabftw-Delivery` (`event_id`),
+* skips events caused by the integration's own API key (`elabftw.api_key_id`),
+* imports `experiment.created`, `experiment.updated` and `experiment.status_changed`
+  events through `import_experiment`; other events answer 200 `"ignored"`.
+
 ### 2. Webhook (for "Send to NOMAD" from elabFTW)
 
 ```

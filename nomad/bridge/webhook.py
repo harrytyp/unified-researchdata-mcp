@@ -129,6 +129,122 @@ def import_experiment(experiment_id, config=None):
     }
 
 
+
+
+# === eLabFTW 6.1 outgoing webhooks (signed, idempotent receiver) ===
+#
+# eLabFTW 6.1+ POSTs a small JSON body ({event, event_id, id, team, url, at,
+# actor}) with three headers:
+#   X-Elabftw-Event, X-Elabftw-Delivery, X-Elabftw-Signature (sha256=<hmac>).
+# The receiver below verifies the HMAC-SHA256 over the raw bytes, deduplicates
+# retries by delivery id, ignores events caused by our own API key (echo loop)
+# and imports experiment events into NOMAD. Deliveries are retried by eLabFTW
+# for ~15 minutes, so the idempotency set is bounded (in-memory, latest 2048
+# delivery ids; a restart forgets old retries, which is acceptable because a
+# re-import is prevented by the external_id check in NOMAD).
+
+import collections as _collections
+import hashlib as _hashlib
+import hmac as _hmac
+import threading as _threading
+
+_SEEN_DELIVERIES: "_collections.OrderedDict[str, bool]" = _collections.OrderedDict()
+_SEEN_LOCK = _threading.Lock()
+_SEEN_MAX = 2048
+
+EXPERIMENT_EVENTS = ("experiment.created", "experiment.updated", "experiment.status_changed")
+
+
+def verify_signature(secret: str, raw_body: bytes, signature_header: str | None) -> bool:
+    """Constant-time check of the X-Elabftw-Signature header (``sha256=<hex>``)."""
+    if not secret or not signature_header:
+        return False
+    expected = "sha256=" + _hmac.new(
+        secret.encode("utf-8"), raw_body, _hashlib.sha256
+    ).hexdigest()
+    return _hmac.compare_digest(expected, str(signature_header).strip())
+
+
+def remember_delivery(delivery_id: str) -> bool:
+    """Record a delivery id; return True the first time, False for a retry."""
+    if not delivery_id:
+        return True
+    with _SEEN_LOCK:
+        if delivery_id in _SEEN_DELIVERIES:
+            return False
+        _SEEN_DELIVERIES[delivery_id] = True
+        while len(_SEEN_DELIVERIES) > _SEEN_MAX:
+            _SEEN_DELIVERIES.popitem(last=False)
+        return True
+
+
+def _header(headers, name: str) -> str | None:
+    """Case-insensitive header lookup that works for Flask headers and plain dicts."""
+    if headers is None:
+        return None
+    value = None
+    try:
+        value = headers.get(name)
+    except Exception:  # noqa: BLE001
+        value = None
+    if value is None:
+        try:
+            lowered = {str(k).lower(): v for k, v in dict(headers).items()}
+            value = lowered.get(name.lower())
+        except Exception:  # noqa: BLE001
+            value = None
+    return None if value is None else str(value)
+
+
+def handle_event(event: dict, config: dict | None = None) -> tuple[int, dict]:
+    """Handle one verified webhook payload. Returns (HTTP status, JSON body)."""
+    if config is None:
+        config = load_config()
+    event_name = str((event or {}).get("event") or "")
+    actor = (event or {}).get("actor") or {}
+    own_key_id = str((config.get("elabftw") or {}).get("api_key_id") or "")
+    if own_key_id and str(actor.get("apikey_id") or "") == own_key_id:
+        return 200, {"status": "ignored", "reason": "event caused by this integration's own API key"}
+    if event_name not in EXPERIMENT_EVENTS:
+        return 200, {"status": "ignored", "reason": f"event {event_name!r} not handled"}
+    entity_id = (event or {}).get("id")
+    if entity_id is None or str(entity_id).strip() == "":
+        return 400, {"error": "webhook payload has no entity id"}
+    result = import_experiment(str(entity_id), config)
+    if isinstance(result, dict) and "error" in result:
+        return 502, result
+    return 200, {
+        "status": "ok",
+        "event": event_name,
+        "elabftw_id": str(entity_id),
+        "nomad_entry_id": result.get("nomad_entry_id") if isinstance(result, dict) else None,
+    }
+
+
+def receive(headers, raw_body: bytes, config: dict | None = None) -> tuple[int, dict]:
+    """Full receiver: verify signature, deduplicate, dispatch. Framework-agnostic."""
+    if config is None:
+        config = load_config()
+    secret = (config.get("elabftw") or {}).get("webhook_secret") or os.environ.get(
+        "ELABFTW_WEBHOOK_SECRET", ""
+    )
+    if not secret:
+        return 503, {"error": "webhook secret not configured (elabftw.webhook_secret or ELABFTW_WEBHOOK_SECRET)"}
+    signature = _header(headers, "X-Elabftw-Signature")
+    if not verify_signature(str(secret), raw_body or b"", signature):
+        return 401, {"error": "invalid or missing X-Elabftw-Signature"}
+    try:
+        event = json.loads((raw_body or b"").decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return 400, {"error": f"payload is not valid JSON: {exc}"}
+    if not isinstance(event, dict):
+        return 400, {"error": "payload must be a JSON object"}
+    delivery_id = (_header(headers, "X-Elabftw-Delivery") or event.get("event_id") or "").strip()
+    if not remember_delivery(delivery_id):
+        return 200, {"status": "duplicate", "delivery": delivery_id}
+    return handle_event(event, config)
+
+
 # === WSGI/ASGI app for serving behind Caddy ===
 
 try:
@@ -162,6 +278,13 @@ try:
     @app.route("/integrations/health")
     def health():
         return jsonify({"status": "ok", "service": "elabftw-nomad-bridge"})
+
+    @app.route("/webhooks/elabftw", methods=["POST"])
+    def elabftw_webhook():
+        """Native eLabFTW 6.1 outgoing webhook receiver (signed, idempotent)."""
+        raw = request.get_data(cache=True) or b""
+        status_code, body = receive(request.headers, raw)
+        return jsonify(body), status_code
 
 except ImportError:
     app = None

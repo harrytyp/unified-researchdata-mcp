@@ -6,6 +6,11 @@ elabftw:
   api_url: "https://elntest.ub.tum.de/api/v2"
   # API key from My Account → API tokens
   api_key: "72-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  # Optional: HMAC secret of the eLabFTW 6.1 webhook (returned once when the webhook
+  # is read as a single resource). Also honoured from ELABFTW_WEBHOOK_SECRET.
+  webhook_secret: ""
+  # Optional: id of this integration's own API key, so webhook events it caused are skipped.
+  api_key_id: ""
 
 nomad:
   # NOMAD API URL (local to the container)
