@@ -7,6 +7,8 @@ and a ``/status`` route. The scope rules themselves live in ``policy.py``.
 
 import os
 import json
+import socket
+import ipaddress
 import urllib.parse
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -85,24 +87,28 @@ class MCPTokenMiddleware:
 
         token = _extract_token(scope)
         payload = decode_token(token) if token else None
-        if token and not payload:
-            policy.audit("mcp_invalid_token", token_prefix=token[:12])
-            await _refuse(send, 401, "Invalid or expired token", -32001)
+        if not payload:
+            if token:
+                policy.audit("mcp_invalid_token", token_prefix=token[:12])
+                message = "Invalid or expired token"
+            else:
+                policy.audit("mcp_missing_token")
+                message = "A token is required"
+            await _refuse(send, 401, message, -32001)
             return
 
-        if payload:
-            requested = _extract_header(scope, b"x-write-scope")
-            profile, narrowed = policy.narrow(payload.get("p"), requested)
-            tools = policy.effective_tools(profile, payload.get("t"))
-            _lib_session_key_var.set(payload["k"])
-            _lib_session_base_url_var.set(payload["u"])
-            session_profile_var.set(profile)
-            session_enabled_tools_var.set(tools)
-            policy.audit("mcp_request", profile=profile or "legacy",
-                         tools=len(tools), narrowed=narrowed)
-            if narrowed:
-                policy.audit("mcp_write_scope_narrowed",
-                             token_profile=payload.get("p"), request_scope=requested)
+        requested = _extract_header(scope, b"x-write-scope")
+        profile, narrowed = policy.narrow(payload.get("p"), requested)
+        tools = policy.effective_tools(profile, payload.get("t"))
+        _lib_session_key_var.set(payload["k"])
+        _lib_session_base_url_var.set(payload["u"])
+        session_profile_var.set(profile)
+        session_enabled_tools_var.set(tools)
+        policy.audit("mcp_request", profile=profile or "legacy",
+                     tools=len(tools), narrowed=narrowed)
+        if narrowed:
+            policy.audit("mcp_write_scope_narrowed",
+                         token_profile=payload.get("p"), request_scope=requested)
 
         await self.app(scope, receive, send)
 
@@ -123,17 +129,20 @@ async def _refuse(send: Send, status: int, message: str, code: int) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
-def _client_ip(scope: Scope) -> str:
-    """The caller's address, also behind a reverse proxy.
+def _last_hop(value: str) -> str:
+    """The hop closest to us: the one the proxy in front wrote. A client-supplied
+    leading entry in X-Forwarded-For must not choose the rate-limit bucket."""
+    hops = [part.strip() for part in value.split(",") if part.strip()]
+    return hops[-1] if hops else ""
 
-    Caddy sets X-Forwarded-For; without it every request shares one bucket,
-    because the direct peer is the proxy container.
-    """
+
+def _client_ip(scope: Scope) -> str:
+    """The caller's address, also behind a reverse proxy."""
     for name, value in scope.get("headers", []):
         if name.lower() == b"x-forwarded-for":
-            first = value.decode("latin-1").split(",")[0].strip()
-            if first:
-                return first
+            hop = _last_hop(value.decode("latin-1"))
+            if hop:
+                return hop
     client = scope.get("client")
     return client[0] if client else "unknown"
 
@@ -303,10 +312,48 @@ def _dt_profile_form(base_url, api_key):
 
     return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>DataTagger MCP Registration</title>' + css + '</head><body><div class="card"><h2>DataTagger MCP Registration</h2><p class="sub">Key validated. <span style="display:inline-block;padding:3px 10px;background:rgba(59,130,246,0.1);border:1px solid rgba(59,130,246,0.2);border-radius:6px;font-size:0.78rem;font-weight:700;color:#3b82f6;text-transform:uppercase;letter-spacing:0.03em">write key</span><br>Choose your tools:</p><form method="post"><input type="hidden" name="base_url" value="' + base_url + '"><input type="hidden" name="api_key" value="' + api_key + '"><input type="hidden" name="validated" value="1"><div style="margin-bottom:20px"><h3 style="font-size:0.85rem;font-weight:600;color:#8898b4;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:8px">Profile Preset</h3><div class="preset-grid"><label class="preset-card"><input type="radio" name="profile" value="r" data-preset="r" style="display:none"><span class="preset-radio"></span><span class="preset-card-text"><span class="preset-name">Read-only</span><span class="preset-badge">Browse &amp; search only</span></span></label><label class="preset-card"><input type="radio" name="profile" value="h" data-preset="h" checked style="display:none"><span class="preset-radio"></span><span class="preset-card-text"><span class="preset-name">Hybrid</span><span class="preset-badge">Read + publish, metadata</span></span></label><label class="preset-card"><input type="radio" name="profile" value="f" data-preset="f" style="display:none"><span class="preset-radio"></span><span class="preset-card-text"><span class="preset-name">Full</span><span class="preset-badge">All tools enabled</span></span></label></div></div>' + tools_html + '<button type="submit">Generate MCP URL</button></form></div>' + js + '</body></html>'
 
+def _base_url_problem(base_url: str) -> str | None:
+    """Why /register must refuse this base URL, or None when it is acceptable."""
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "The DataTagger base URL must be an http(s) URL."
+    if os.environ.get("DT_ALLOW_PRIVATE_BASE_URLS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return "Could not resolve the DataTagger host name."
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if not ip.is_global:
+            return "The DataTagger base URL must be a public internet address."
+    return None
+
+
+async def _validate_key(base_url: str, api_key: str) -> tuple[int, str]:
+    """(status, message): ask the instance whether the key works. 0 = unreachable."""
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(verify=False, timeout=10.0, follow_redirects=False) as client:
+            resp = await client.get(
+                f"{base_url.rstrip('/')}/api/v1/project/?limit=1",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+    except httpx.ConnectError:
+        return 0, "Could not connect to DataTagger API. Check the base URL."
+    except httpx.HTTPError:
+        return 0, "Could not reach the DataTagger API."
+    return resp.status_code, ""
+
+
 @app.api_route("/register", methods=["GET", "POST"])
 async def register_route(request: Request):
-    caller = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (
-        request.client.host if request.client else "unknown")
+    caller = (_last_hop(request.headers.get("x-forwarded-for", ""))
+              or (request.client.host if request.client else "unknown"))
     if not _register_limiter.allow(caller):
         policy.audit("register_rate_limited", ip=caller)
         return HTMLResponse(
@@ -336,30 +383,24 @@ async def register_route(request: Request):
         validated = str(form.get("validated", "")).strip()
         if not api_key:
             return HTMLResponse(REG_CSS + "<div class=card><h2>Error</h2><p>API Key is required</p></div>", status_code=400)
+        problem = _base_url_problem(base_url)
+        if problem:
+            return HTMLResponse(REG_CSS + f"<div class=card><h2>Error</h2><p>{problem}</p></div>", status_code=400)
+        # Always validate the key. The form's own `validated` flag only chooses
+        # the response (profile page vs. token), it never skips the check.
+        status, message = await _validate_key(base_url, api_key)
+        if status == 401:
+            return HTMLResponse(REG_CSS + "<div class=card><h2>Invalid Key</h2><p>Token rejected by DataTagger API (HTTP 401). Check your token.</p></div>", status_code=401)
+        if status == 403:
+            return HTMLResponse(REG_CSS + "<div class=card><h2>Access Denied</h2><p>Token valid but access denied (HTTP 403). Check permissions.</p></div>", status_code=403)
+        if status != 200:
+            detail = message or f"DataTagger API returned HTTP {status}."
+            return HTMLResponse(REG_CSS + f"<div class=card><h2>Validation Failed</h2><p>{detail}</p></div>", status_code=400)
         if validated != "1":
-            # Step 1: validate key, then show profile form
-            try:
-                import httpx
-                async with httpx.AsyncClient(verify=False, timeout=10.0) as client:
-                    resp = await client.get(
-                        f"{base_url.rstrip('/')}/api/v1/project/?limit=1",
-                        headers={"Authorization": f"Bearer {api_key}"}
-                    )
-                    if resp.status_code == 401:
-                        return HTMLResponse(REG_CSS + "<div class=card><h2>Invalid Key</h2><p>Token rejected by DataTagger API (HTTP 401). Check your token.</p></div>", status_code=401)
-                    if resp.status_code == 403:
-                        return HTMLResponse(REG_CSS + "<div class=card><h2>Access Denied</h2><p>Token valid but access denied (HTTP 403). Check permissions.</p></div>", status_code=403)
-                    if resp.status_code != 200:
-                        return HTMLResponse(REG_CSS + f"<div class=card><h2>Validation Failed</h2><p>DataTagger API returned HTTP {resp.status_code}.</p></div>", status_code=400)
-            except httpx.ConnectError:
-                return HTMLResponse(REG_CSS + "<div class=card><h2>Connection Error</h2><p>Could not connect to DataTagger API. Check the base URL.</p></div>", status_code=400)
-            except Exception as e:
-                return HTMLResponse(REG_CSS + f"<div class=card><h2>Error</h2><p>Validation failed: {e}</p></div>", status_code=500)
-            # Show profile form after validation
-            prefix = os.environ.get("URL_PREFIX", "/dt").rstrip("/") or "/dt"
+            # Step 1: key is valid; show the profile form
             return HTMLResponse(_dt_profile_form(base_url, api_key))
         try:
-            # Step 2: already validated, generate token
+            # Step 2: key was re-validated above; generate token
             profile = policy.normalise_profile(str(form.get("profile", "")) or None)
             raw_selection = [t for t in form.getlist("tools") if t and t != "all"]
             selection = raw_selection or None

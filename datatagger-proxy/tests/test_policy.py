@@ -166,11 +166,15 @@ def test_status_route(client):
     assert body["denied_tools"] == ["delete_project"]
 
 
-def test_mcp_without_token_offers_no_tools(client):
-    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+def test_mcp_without_token_is_401(client):
+    for method in ("initialize", "tools/list"):
+        r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method},
+                        headers={"accept": "application/json, text/event-stream"})
+        assert r.status_code == 401, f"{method}: expected 401, got {r.status_code}"
+        assert r.json()["error"]["code"] == -32001
+    r = client.post("/mcp?token=", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                     headers={"accept": "application/json, text/event-stream"})
-    tools = _tools(r)
-    assert tools == [], f"no token must not expose tools, got {tools}"
+    assert r.status_code == 401
 
 
 def test_mcp_with_broken_token_is_401(client):
@@ -223,8 +227,16 @@ def _tools(response):
     return [t["name"] for t in json.loads(text)["result"]["tools"]]
 
 
-def test_register_step_two_issues_a_scoped_token(client):
+def _accepting_key(monkeypatch):
+    async def accepting(base_url, api_key):
+        return 200, ""
+    import datatagger_proxy.app as app_module
+    monkeypatch.setattr(app_module, "_validate_key", accepting)
+
+
+def test_register_step_two_issues_a_scoped_token(client, monkeypatch):
     """The profile form posts validated=1; the token must carry the profile."""
+    _accepting_key(monkeypatch)
     r = client.post("/register", data={
         "api_key": "KEY", "base_url": "https://datatagger.ub.tum.de",
         "validated": "1", "profile": "h",
@@ -239,7 +251,8 @@ def test_register_step_two_issues_a_scoped_token(client):
     assert payload["t"] == ["publish_dataset", "search_datatagger"]
 
 
-def test_register_full_profile_still_denies_delete_project(client):
+def test_register_full_profile_still_denies_delete_project(client, monkeypatch):
+    _accepting_key(monkeypatch)
     r = client.post("/register", data={
         "api_key": "KEY", "base_url": "https://datatagger.ub.tum.de",
         "validated": "1", "profile": "f", "tools": ["all"],
@@ -251,13 +264,56 @@ def test_register_full_profile_still_denies_delete_project(client):
     assert len(payload["t"]) == len(policy.ALL_TOOLS) - 1
 
 
-def test_register_rejects_an_empty_selection(client):
+def test_register_rejects_an_empty_selection(client, monkeypatch):
+    _accepting_key(monkeypatch)
     r = client.post("/register", data={
         "api_key": "KEY", "base_url": "https://datatagger.ub.tum.de",
         "validated": "1", "profile": "r", "tools": ["create_dataset"],
     })
     assert r.status_code == 400
     assert "Nothing selected" in r.text
+
+
+def test_register_validated_flag_cannot_skip_key_check(client, monkeypatch):
+    async def rejecting(base_url, api_key):
+        return 401, ""
+    import datatagger_proxy.app as app_module
+    monkeypatch.setattr(app_module, "_validate_key", rejecting)
+    r = client.post("/register", data={
+        "api_key": "junk", "base_url": "https://datatagger.ub.tum.de",
+        "validated": "1", "profile": "f", "tools": ["all"],
+    })
+    assert r.status_code == 401
+    assert "token=" not in r.text
+
+
+def test_register_refuses_private_base_url(client, monkeypatch):
+    monkeypatch.delenv("DT_ALLOW_PRIVATE_BASE_URLS", raising=False)
+    r = client.post("/register", data={
+        "api_key": "junk", "base_url": "http://127.0.0.1:9",
+        "validated": "1", "profile": "r",
+    })
+    assert r.status_code == 400
+    assert "public internet address" in r.text
+
+
+def test_register_private_base_url_allowed_with_opt_in(client, monkeypatch):
+    monkeypatch.setenv("DT_ALLOW_PRIVATE_BASE_URLS", "1")
+    _accepting_key(monkeypatch)
+    r = client.post("/register", data={
+        "api_key": "KEY", "base_url": "http://127.0.0.1:9",
+        "validated": "1", "profile": "r", "tools": ["list_projects"],
+    })
+    assert r.status_code == 200
+    assert "token=" in r.text
+
+
+def test_client_ip_uses_the_proxy_written_hop():
+    import datatagger_proxy.app as app_module
+    scope = {"type": "http",
+             "headers": [(b"x-forwarded-for", b"203.0.113.9, 198.51.100.4")],
+             "client": ("10.0.0.1", 1234)}
+    assert app_module._client_ip(scope) == "198.51.100.4"
 
 
 if __name__ == "__main__":
