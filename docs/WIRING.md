@@ -76,7 +76,8 @@ Entry point for hosted mode: `elabftw-mcp --hosted --host 0.0.0.0 --port 8081`.
 
 Nothing is required. For production, two lines in this repo's compose decide
 whether unregistered callers get read access: `NOMAD_MCP_ALLOW_ANONYMOUS` and
-`NOMAD_MCP_REQUIRE_TOKEN` (today: allowed, which is the test setting).
+`NOMAD_MCP_REQUIRE_TOKEN` (today: refused by default; callers need a token —
+their own NOMAD PAT, a registration token, or the token Atlas holds).
 
 ### E. `e-conversion/atlas` (GitLab)
 

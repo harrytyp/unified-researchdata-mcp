@@ -41,10 +41,12 @@ services:
       # overridden; the register page lets a user point at any NOMAD instead.
       - NOMAD_BASE_URL=${NOMAD_MCP_BASE_URL:-http://proxy:80/nomad-oasis/api/v1}
       - NOMAD_GUI_URL=${NOMAD_MCP_GUI_URL:-}
-      # Read-only access for callers that never register.
+      # No anonymous read access: callers need a token (their own NOMAD PAT,
+      # a registration token, or the token Atlas holds for signed-in users).
+      # NOMAD_MCP_ALLOW_ANONYMOUS=true would re-open the deployment PAT to everyone.
       - NOMAD_MCP_DEFAULT_PAT=${NOMAD_MCP_DEFAULT_PAT:-}
-      - NOMAD_MCP_ALLOW_ANONYMOUS=${NOMAD_MCP_ALLOW_ANONYMOUS:-true}
-      - NOMAD_MCP_REQUIRE_TOKEN=${NOMAD_MCP_REQUIRE_TOKEN:-false}
+      - NOMAD_MCP_ALLOW_ANONYMOUS=${NOMAD_MCP_ALLOW_ANONYMOUS:-false}
+      - NOMAD_MCP_REQUIRE_TOKEN=${NOMAD_MCP_REQUIRE_TOKEN:-true}
       - NOMAD_MCP_RATE_LIMIT=${NOMAD_MCP_RATE_LIMIT:-120}
       - NOMAD_MCP_MAX_RESPONSE_CHARS=${NOMAD_MCP_MAX_RESPONSE_CHARS:-60000}
       - NOMAD_MCP_TIMEOUT_S=${NOMAD_MCP_TIMEOUT_S:-60}
