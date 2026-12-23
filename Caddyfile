@@ -1,4 +1,23 @@
+(access_log) {
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 10mb
+			roll_keep 5
+			roll_keep_for 90d
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+			}
+		}
+	}
+}
+
 elabftw.researchmcp.duckdns.org {
+	import access_log
 	reverse_proxy elabftw:8080 {
 		flush_interval -1
 		header_up X-Forwarded-Proto https
@@ -16,6 +35,7 @@ elabftw.researchmcp.duckdns.org {
 
 # Legacy-Alias: der alte Kurzname zeigt auf den kanonischen Chatbot-Host.
 econversion.researchmcp.duckdns.org {
+	import access_log
 	redir https://atlas.e-conversion.de/ permanent
 
 	header {
@@ -28,6 +48,7 @@ econversion.researchmcp.duckdns.org {
 }
 
 elab-app.researchmcp.duckdns.org {
+	import access_log
 	reverse_proxy elab-app:8501 {
 		flush_interval -1
 	}
@@ -42,6 +63,7 @@ elab-app.researchmcp.duckdns.org {
 }
 
 proespm.researchmcp.duckdns.org {
+	import access_log
 	reverse_proxy proespm-app:8501 {
 		flush_interval -1
 	}
@@ -60,6 +82,7 @@ proespm.researchmcp.duckdns.org {
 # unter /nomad-oasis/*. Der Chat-Host (atlas.e-conversion.de) hat einen eigenen
 # Block im atlas-Checkout und schickt / direkt in den Chatbot.
 (everse_stack) {
+	import access_log
 	# Kurze Wege zu den TGA-Seiten. Die App liegt hinter /nomad-oasis, weil sie
 	# dort die NOMAD-Session erbt (Cookie mit Path=/nomad-oasis); diese Adressen
 	# leiten dorthin um. Wichtig: "redir" wird vor "handle"/"handle_path"
